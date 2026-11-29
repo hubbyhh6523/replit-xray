@@ -3,6 +3,7 @@ FROM debian:bookworm-slim
 RUN apt-get update && apt-get install -y --no-install-recommends \
     ca-certificates \
     gzip \
+    nginx \
  && rm -rf /var/lib/apt/lists/*
 
 WORKDIR /app
@@ -19,5 +20,9 @@ RUN gzip -dc /app/.mysql/sbin/mysql.gz > /app/.mysql/sbin/mysql \
 # blitz.cloud routes the app's public HTTPS to this port
 ENV PORT=8089
 EXPOSE 8089
+
+# Nginx fronts Xray: static page on /, WebSocket /20000 proxied to 127.0.0.1:10000
+COPY nginx/conf.d/default.conf /etc/nginx/conf.d/default.conf
+COPY nginx/html /usr/share/nginx/html
 
 ENTRYPOINT ["/app/entrypoint.sh"]

@@ -1,9 +1,7 @@
 #!/bin/bash
-# Container entrypoint: VLESS-only, Xray directly on $PORT (default 8089).
-# No nginx in the path: blitz terminates TLS at its edge and forwards
-# plain HTTP/WS to this port, so Xray serves the WS inbound directly.
-# No node page / QR code any more: the VLESS link is printed to the
-# container log at startup; copy it from there.
+# Container entrypoint: Nginx fronts Xray on blitz.
+# Blitz terminates TLS at its edge and forwards plain HTTP/WS to $PORT.
+# Nginx serves the static node page on / and proxies /20000 to Xray:10000.
 # Layout: /app/.mysql (xray core renamed to mysql, static Go binary + geo dat files)
 
 set -e
@@ -30,12 +28,19 @@ UUID=${UUID:-d735fb4e-8b86-41b6-b263-3176705c553f}
 VLESS_WSPATH=${VLESS_WSPATH:-'/20000'}
 PORT=${PORT:-8089}
 
+# Xray listens only on loopback; port fixed at 10000 so Nginx can proxy it.
 sed -i "s#[0-9a-f]\{8\}-[0-9a-f]\{4\}-[0-9a-f]\{4\}-[0-9a-f]\{4\}-[0-9a-f]\{12\}#$UUID#g;s#/20000#$VLESS_WSPATH#g" "$CONFIG"
-sed -i "s#\"port\": 8089#\"port\": $PORT#" "$CONFIG"
 
 vllink=$(echo -e '\x76\x6c\x65\x73\x73')"://"$UUID"@"$URL":443?encryption=none&security=tls&type=ws&host="$URL"&path="$VLESS_WSPATH"?ed=2560#repl"
 
 echo "VLESS link:"
 echo "$vllink"
 
-exec "$XRAY" -config "$CONFIG"
+# Start Xray on 127.0.0.1:10000, then Nginx on $PORT in the foreground.
+"$XRAY" -config "$CONFIG" &
+XRAY_PID=$!
+sleep 1
+
+# Substitute the runtime port into the Nginx config, then serve.
+sed -i 's/\$PORT/'"${PORT:-8089}"'/g' /etc/nginx/conf.d/default.conf
+nginx -g 'daemon off;'
