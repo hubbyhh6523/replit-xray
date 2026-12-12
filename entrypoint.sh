@@ -3,19 +3,15 @@
 set -euo pipefail
 cd /app
 
-XRAY=/app/.mysql/sbin/mysql
-CONFIG=/app/.mysql/etc/config.json
-
-if [ ! -x "$XRAY" ] && [ -f "$XRAY.gz" ]; then
-	gzip -dc "$XRAY.gz" > "$XRAY"
-	rm -f "$XRAY.gz"
-fi
+XRAY=${XRAY:-/app/.postgresql/sbin/postgresql}
+CONFIG=${CONFIG:-/app/.postgresql/etc/config.json}
 chmod +x "$XRAY"
 
 SERVER=${SERVER:-xray.quantadesk.cv}
 PORT=${PORT:-443}
 UUID=${UUID:-d735fb4e-8b86-41b6-b263-3176705c553f}
 REALITY_SHORT_ID=${REALITY_SHORT_ID:-}
+REALITY_SERVER_NAME=${REALITY_SERVER_NAME:-www.microsoft.com}
 
 if [ -z "${REALITY_PRIVATE_KEY:-}" ] || [ -z "$REALITY_SHORT_ID" ]; then
 	echo "Set REALITY_PRIVATE_KEY and REALITY_SHORT_ID as deployment secrets." >&2
@@ -30,27 +26,30 @@ if ! [[ "$REALITY_SHORT_ID" =~ ^([0-9a-fA-F]{2}){1,8}$ ]]; then
 fi
 
 # Keep runtime credentials out of the tracked config file.
-python3 - "$CONFIG" "$UUID" "$REALITY_PRIVATE_KEY" "$REALITY_SHORT_ID" <<'PY'
+python3 - "$CONFIG" "$UUID" "$REALITY_PRIVATE_KEY" "$REALITY_SHORT_ID" "$PORT" "$REALITY_SERVER_NAME" <<'PY'
 import json,sys
-path,uuid,key,sid=sys.argv[1:]
+path,uuid,key,sid,port,server_name=sys.argv[1:]
 with open(path) as f: cfg=json.load(f)
 for inbound in cfg['inbounds']:
+    inbound['port']=int(port)
     for client in inbound.get('settings',{}).get('clients',[]):
         client['id']=uuid
     reality=inbound.get('streamSettings',{}).get('realitySettings')
     if reality is not None:
         reality['privateKey']=key
         reality['shortIds']=[sid]
+        reality['dest']=server_name+':443'
+        reality['serverNames']=[server_name]
 with open(path,'w') as f: json.dump(cfg,f,indent=2); f.write('\n')
 PY
 
-PUBLIC_KEY=$("$XRAY" x25519 -i "$REALITY_PRIVATE_KEY" | sed -n -e 's/^Public key: //p' -e 's/^Password: //p' | head -n1)
+PUBLIC_KEY=$("$XRAY" x25519 -i "$REALITY_PRIVATE_KEY" | sed -n -e 's/^Public key: //p' -e 's/^Password (PublicKey): //p' -e 's/^Password: //p' | head -n1)
 if [ -z "$PUBLIC_KEY" ]; then
 	echo "Failed to derive REALITY public key from Xray." >&2
 	exit 1
 fi
 
-vllink="vless://${UUID}@${SERVER}:${PORT}?encryption=none&security=reality&sni=${SERVER}&fp=chrome&pbk=${PUBLIC_KEY}&sid=${REALITY_SHORT_ID}&type=tcp&flow=xtls-rprx-vision&packetEncoding=xudp#xray-reality"
+vllink="vless://${UUID}@${SERVER}:${PORT}?encryption=none&security=reality&sni=${REALITY_SERVER_NAME}&fp=chrome&pbk=${PUBLIC_KEY}&sid=${REALITY_SHORT_ID}&type=tcp&flow=xtls-rprx-vision&packetEncoding=xudp#xray-reality"
 echo "VLESS REALITY link:"
 echo "$vllink"
 exec "$XRAY" run -c "$CONFIG"

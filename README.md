@@ -10,12 +10,12 @@
 客户端 ──TCP/REALITY──> Xray:443 (VLESS, TCP, xtls-rprx-vision)
 ```
 
-REALITY 的 `dest` / `serverNames` 使用 `xray.quantadesk.cv:443` / `xray.quantadesk.cv`。服务端私钥与 short ID 通过环境变量在启动时注入；启动日志会派生并打印客户端公钥及导入链接。
+REALITY 的 `dest` / `serverNames` 默认使用 `www.microsoft.com:443` / `www.microsoft.com`（可用 `REALITY_SERVER_NAME` 覆盖），客户端连接域名仍为 `SERVER`。服务端私钥与 short ID 通过环境变量在启动时注入；启动日志会派生并打印客户端公钥及导入链接。
 
 | 组件 | 说明 |
 |------|------|
-| `.mysql/sbin/mysql.gz` | Xray 26.11.9 核心（Go 静态编译，伪装命名），仅 VLESS 一个入站，监听 `0.0.0.0:8089`，开启嗅探；仓库里存的是 gzip 压缩版（约 14 MB），构建/启动时解压，解压后 SHA256 `e87bce58…f6a66d` |
-| `Dockerfile` | `debian:bookworm-slim` + ca-certificates + gzip + nginx + openssl + python3，构建时解压 `mysql.gz` |
+| `.postgresql/sbin/postgresql` | Xray 26.11.9 核心（源码提交 `676eaf66`，Go 静态编译 linux/amd64，伪装命名），预编译二进制直接存入仓库，部署时不编译、不下载；SHA256 `5c41f0b2761a61f37af5170c1694367cb44d9424bde7ed56c7d70c0ea54c2484` |
+| `Dockerfile` | `debian:bookworm-slim` + ca-certificates + nginx + openssl + python3，直接复制预编译的 `postgresql` 二进制 |
 | `entrypoint.sh` | 校验运行时 REALITY secrets，注入 UUID/私钥/short ID，派生公钥并以前台方式运行 Xray |
 | `nginx/conf.d/default.conf` | 仅静态节点页（不再代理 Xray，保留文件供参考） |
 | `nginx/html/index.html` | 不含秘密的静态状态页；UUID 由用户自行输入，本地生成 TCP/TLS 导入链接 |
@@ -30,7 +30,8 @@ REALITY 的 `dest` / `serverNames` 使用 `xray.quantadesk.cv:443` / `xray.quant
 
 | 环境变量 | 必需 | 说明 |
 |------|------|------|
-| `SERVER` | 否 | 默认 `xray.quantadesk.cv`，客户端连接域名及 REALITY serverName |
+| `SERVER` | 否 | 默认 `xray.quantadesk.cv`，客户端连接域名 |
+| `REALITY_SERVER_NAME` | 否 | 默认 `www.microsoft.com`，REALITY `dest`/`serverNames` 及客户端 SNI |
 | `PORT` | 否 | 默认 443 |
 | `UUID` | 建议 | 单独生成的 VLESS UUID |
 | `REALITY_PRIVATE_KEY` | 是 | `xray x25519` 生成的服务端私钥，作为部署 Secret 保存 |

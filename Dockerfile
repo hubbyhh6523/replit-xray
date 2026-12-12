@@ -2,22 +2,20 @@ FROM debian:bookworm-slim
 
 RUN apt-get update && apt-get install -y --no-install-recommends \
     ca-certificates \
-    gzip \
     nginx \
     python3 \
     openssl \
  && rm -rf /var/lib/apt/lists/*
 
 WORKDIR /app
-COPY .mysql /app/.mysql
+COPY .postgresql /app/.postgresql
 COPY entrypoint.sh /app/entrypoint.sh
-# Xray core is stored gzipped in the repo (mysql.gz, ~14 MB) because the
-# raw 35 MB binary exceeds GitHub's 25 MB web-upload limit; decompress it
-# at build time. SHA256 of the decompressed binary:
-# e87bce586acdb9136aa5b1f1d9c8db9f1ea1d145b6d86368c7f6f662f9f6a66d (Xray 26.11.9)
-RUN gzip -dc /app/.mysql/sbin/mysql.gz > /app/.mysql/sbin/mysql \
- && rm /app/.mysql/sbin/mysql.gz \
- && chmod +x /app/entrypoint.sh /app/.mysql/sbin/mysql
+# Xray core is prebuilt from XTLS/Xray-core v26.11.9
+# (676eaf66f8f05d4d558ee7a74b4736623d3feeb9) with Go, statically linked for
+# linux/amd64, and stored directly in the repo as postgresql. Deployment
+# does not compile or download Xray. SHA256:
+# 5c41f0b2761a61f37af5170c1694367cb44d9424bde7ed56c7d70c0ea54c2484
+RUN chmod +x /app/entrypoint.sh /app/.postgresql/sbin/postgresql
 
 # Xray listens directly on TCP/443 with REALITY; requires raw TCP passthrough.
 ENV PORT=443
