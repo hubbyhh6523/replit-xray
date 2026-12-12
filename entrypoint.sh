@@ -9,12 +9,12 @@ chmod +x "$XRAY"
 
 SERVER=${SERVER:-xray.quantadesk.cv}
 PORT=${PORT:-443}
-TRANSPORT=${TRANSPORT:-reality}
+TRANSPORT=${TRANSPORT:-${WS_MODE:-reality}}
 UUID=${UUID:-d735fb4e-8b86-41b6-b263-3176705c553f}
 REALITY_SHORT_ID=${REALITY_SHORT_ID:-}
 REALITY_SERVER_NAME=${REALITY_SERVER_NAME:-www.microsoft.com}
 
-if [ "$TRANSPORT" = "ws" ]; then
+if [ "$TRANSPORT" = "ws" ] || [ "$TRANSPORT" = "1" ]; then
 	# VLESS over WebSocket behind nginx (18080): for HTTPS-only platforms
 	# (e.g. blitz) that terminate TLS and forward HTTP/WebSocket only.
 	WS_PORT=${WS_PORT:-8089}
