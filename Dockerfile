@@ -4,6 +4,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     ca-certificates \
     gzip \
     nginx \
+    python3 \
     openssl \
  && rm -rf /var/lib/apt/lists/*
 
@@ -18,10 +19,9 @@ RUN gzip -dc /app/.mysql/sbin/mysql.gz > /app/.mysql/sbin/mysql \
  && rm /app/.mysql/sbin/mysql.gz \
  && chmod +x /app/entrypoint.sh /app/.mysql/sbin/mysql
 
-# Xray terminates TLS directly on the container port. Incompatible with HTTPS
-# edges that terminate TLS and forward plain HTTP, unless raw TCP passthrough is available.
-ENV PORT=8089
-EXPOSE 8089
+# Xray listens directly on TCP/443 with REALITY; requires raw TCP passthrough.
+ENV PORT=443
+EXPOSE 443
 
 # Static assets are retained for inspection, but Nginx is not in the Xray data path.
 COPY nginx/conf.d/default.conf /etc/nginx/conf.d/default.conf

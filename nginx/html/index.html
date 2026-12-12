@@ -1,35 +1,26 @@
 <!DOCTYPE html>
 <html lang="zh-CN">
 <meta charset="utf-8">
-<title>Xray 节点信息</title>
+<title>Xray VLESS REALITY</title>
 <style>
-body{font-family:system-ui,sans-serif;margin:2rem;max-width:640px;line-height:1.5}
-h1{font-size:1.1rem;margin-bottom:1rem}
-pre{background:#f4f4f4;padding:1rem;border-radius:6px;overflow:auto;word-break:break-all}
-input{width:100%;padding:.5rem;margin:.4rem 0;font-size:1rem}
-button{padding:.5rem 1rem;font-size:1rem;cursor:pointer}
-.tip{color:#555;font-size:.9rem;margin-top:.8rem}
-code{font-family:ui-monospace,monospace}
+body{font-family:system-ui,sans-serif;margin:2rem;max-width:640px;line-height:1.5}h1{font-size:1.1rem}input{width:100%;padding:.5rem;margin:.4rem 0;font-size:1rem}button{padding:.5rem 1rem;font-size:1rem}pre{background:#f4f4f4;padding:1rem;overflow-wrap:anywhere}.tip{color:#555;font-size:.9rem}
 </style>
-<h1>Xray VLESS + TCP + TLS + Vision</h1>
-<p>客户端参数：Flow <code>xtls-rprx-vision</code>，传输 <code>tcp</code>，安全 <code>tls</code>，SNI 与服务器证书域名一致；端口映射到公网 <code>443</code>。</p>
-<label>UUID</label>
-<input id="uuid" placeholder="输入 UUID">
-<label>公网域名</label>
-<input id="host" placeholder="例如 vless.example.com">
-<label>SNI</label>
-<input id="sni" placeholder="默认与公网域名相同">
-<button onclick="gen()">生成导入链接</button>
+<h1>VLESS + TCP + REALITY + Vision</h1>
+<p>公网 TCP/443；REALITY SNI：<code>xray.quantadesk.cv</code>；Flow：<code>xtls-rprx-vision</code>；Packet encoding：<code>xudp</code>。</p>
+<label>UUID</label><input id="uuid" placeholder="输入VLESS UUID">
+<label>REALITY公钥</label><input id="pbk" placeholder="从服务端日志/部署信息获取公钥">
+<label>Short ID</label><input id="sid" placeholder="服务端REALITY_SHORT_ID">
+<button onclick="gen()">生成链接</button>
 <pre id="out">链接将在此处显示</pre>
-<p class="tip">页面不保存或发送你的 UUID；链接只在本地生成。生产环境不要使用自签证书，也不要填写非自有域名的 SNI。</p>
+<p class="tip">页面不保存或上传输入内容。请勿在静态页面中放置REALITY私钥。</p>
 <script>
 function gen(){
  const uuid=document.getElementById('uuid').value.trim();
- const host=document.getElementById('host').value.trim();
- const sni=document.getElementById('sni').value.trim()||host;
- if(!uuid||!host){document.getElementById('out').textContent='请先填写 UUID 与公网域名';return}
- const link='vless://'+uuid+'@'+host+':443?encryption=none&security=tls&type=tcp&flow=xtls-rprx-vision&host='+host+'&sni='+sni+'&fp=chrome&packetEncoding=xudp#xray-node';
- document.getElementById('out').textContent=link;
+ const pbk=document.getElementById('pbk').value.trim();
+ const sid=document.getElementById('sid').value.trim();
+ const host='xray.quantadesk.cv';
+ if(!uuid||!pbk||!sid){document.getElementById('out').textContent='请填写UUID、公钥和Short ID';return}
+ document.getElementById('out').textContent='vless://'+uuid+'@'+host+':443?encryption=none&security=reality&sni='+host+'&fp=chrome&pbk='+encodeURIComponent(pbk)+'&sid='+encodeURIComponent(sid)+'&type=tcp&flow=xtls-rprx-vision&packetEncoding=xudp#xray-reality';
 }
 </script>
 </html>
