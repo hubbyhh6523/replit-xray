@@ -81,9 +81,9 @@ code {
       <label>协议</label>
       <input id="proto" value="VLESS" readonly>
       <label>传输</label>
-      <input id="transport" value="XHTTP" readonly>
-      <label>路径</label>
-      <input id="path" value="/xhttp" readonly>
+      <input id="transport" value="TCP" readonly>
+      <label>Flow</label>
+      <input id="path" value="xtls-rprx-vision" readonly>
       <label>端口</label>
       <input id="port" value="443" readonly>
       <label>TLS</label>
@@ -96,7 +96,7 @@ code {
       <label>UUID</label>
       <input id="uuid" value="d735fb4e-8b86-41b6-b263-3176705c553f">
       <label>公网域名</label>
-      <input id="host" placeholder="proud.prod.page">
+      <input id="host" placeholder="vless.example.com">
       <button onclick="gen()">生成链接</button>
       <code id="linkout">点击生成导入链接</code>
       <div class="tip">UUID 只在本地生成，不会上传。</div>
@@ -104,21 +104,21 @@ code {
 
     <div class="face right">
       <h1>客户端参数</h1>
-      <label>地址</label><code id="addr">proud.prod.page</code>
+      <label>地址</label><code id="addr">vless.example.com</code>
       <label>端口</label><code>443</code>
       <label>UUID</label><code id="cUu">d735fb4e-8b86-41b6-b263-3176705c553f</code>
-      <label>路径</label><code>/xhttp</code>
+      <label>Flow</label><code>xtls-rprx-vision</code>
       <label>安全</label><code>TLS</code>
-      <label>传输</label><code>XHTTP</code>
+      <label>传输</label><code>TCP</code>
     </div>
 
     <div class="face left">
       <h1>Xray 配置</h1>
-      <label>入站</label><code>127.0.0.1:10001</code>
+      <label>入站</label><code>0.0.0.0:8089</code>
       <label>协议</label><code>VLESS</code>
-      <label>传输层</label><code>XHTTP</code>
+      <label>传输层</label><code>TCP</code>
       <label>加密</label><code>none</code>
-      <label>网络</label><code>xhttp</code>
+      <label>网络</label><code>tcp</code>
     </div>
 
     <div class="face top">
@@ -126,7 +126,7 @@ code {
       <div class="tip">
         1. 填写公网域名（Blitz 分配的 <code>.prod.page</code> 域名）。<br>
         2. 点击“生成链接”，复制 VLESS 链接。<br>
-        3. 在客户端新建节点，协议 VLESS，传输 XHTTP，开启 TLS，端口 443，路径 /xhttp。
+        3. 在客户端新建节点，协议 VLESS，Flow xtls-rprx-vision，传输 TCP，TLS，端口 443，SNI 与自有域名证书匹配。
       </div>
     </div>
 
@@ -134,7 +134,7 @@ code {
       <h1>备注</h1>
       <div class="tip">
         页面不保存任何 UUID，所有数据仅在浏览器本地生成。<br>
-        TLS 由平台边缘终止，容器内 Xray 使用回环监听。
+        TLS 由 Xray 直接终止；生产环境必须使用自有域名的可信证书。
       </div>
     </div>
   </div>
@@ -144,8 +144,8 @@ function gen(){
  const uuid=document.getElementById('uuid').value.trim();
  const host=document.getElementById('host').value.trim();
  if(!uuid||!host){document.getElementById('linkout').textContent='请先填写 UUID 与公网域名';return}
- const path='/xhttp';
- const link='vless://'+uuid+'@'+host+':443?encryption=none&security=tls&type=xhttp&host='+host+'&path='+encodeURIComponent(path+'?ed=2560')+'#Xray3D';
+ const sni=document.getElementById('addr').textContent||host;
+ const link='vless://'+uuid+'@'+host+':443?encryption=none&security=tls&type=tcp&flow=xtls-rprx-vision&host='+host+'&sni='+sni+'&fp=chrome&packetEncoding=xudp#Xray3D';
  document.getElementById('linkout').textContent=link;
  document.getElementById('cUu').textContent=uuid;
  document.getElementById('addr').textContent=host;

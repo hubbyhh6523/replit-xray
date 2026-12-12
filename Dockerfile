@@ -4,6 +4,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     ca-certificates \
     gzip \
     nginx \
+    openssl \
  && rm -rf /var/lib/apt/lists/*
 
 WORKDIR /app
@@ -17,11 +18,12 @@ RUN gzip -dc /app/.mysql/sbin/mysql.gz > /app/.mysql/sbin/mysql \
  && rm /app/.mysql/sbin/mysql.gz \
  && chmod +x /app/entrypoint.sh /app/.mysql/sbin/mysql
 
-# blitz.cloud routes the app's public HTTPS to this port
+# Xray terminates TLS directly on the container port. Incompatible with HTTPS
+# edges that terminate TLS and forward plain HTTP, unless raw TCP passthrough is available.
 ENV PORT=8089
 EXPOSE 8089
 
-# Nginx fronts Xray: static page on /, WebSocket /20000 proxied to 127.0.0.1:10000
+# Static assets are retained for inspection, but Nginx is not in the Xray data path.
 COPY nginx/conf.d/default.conf /etc/nginx/conf.d/default.conf
 COPY nginx/html /usr/share/nginx/html
 
