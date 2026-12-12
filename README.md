@@ -7,17 +7,17 @@
 ## 架构
 
 ```
-客户端 ──TLS/WS──> Blitz 边缘 (443) ──HTTP/WS──> Nginx:8089 ──HTTP/WS──> Xray:127.0.0.1:10000 (VLESS, WS /20000)
+客户端 ──TLS/XHTTP──> Blitz 边缘 (443) ──HTTP/WS──> Nginx:8089 ──HTTP/WS──> Xray:127.0.0.1:10001 (VLESS, XHTTP /xhttp)
 ```
 
-Nginx 监听 8089，`/` 提供静态节点信息页，`/20000` 反代 WebSocket 到本地 Xray；TLS 由 Blitz 边缘终止。
+Nginx 监听 8089，`/` 提供静态节点信息页，`/xhttp` 反代 XHTTP 到本地 Xray；TLS 由 Blitz 边缘终止。
 
 | 组件 | 说明 |
 |------|------|
-| `.mysql/sbin/mysql.gz` | Xray 26.11.9 核心（Go 静态编译，伪装命名），仅 VLESS 一个入站，绑定 127.0.0.1:10000，sniffing 已关，DNS 走系统解析；仓库里存的是 gzip 压缩版（约 14 MB，原始 35 MB 超过 GitHub 网页 25 MB 上传限制），构建/启动时解压，解压后 SHA256 `e87bce58…f6a66d` |
+| `.mysql/sbin/mysql.gz` | Xray 26.11.9 核心（Go 静态编译，伪装命名），仅 VLESS 一个入站，绑定 127.0.0.1:10001，sniffing 已关，DNS 走系统解析；仓库里存的是 gzip 压缩版（约 14 MB，原始 35 MB 超过 GitHub 网页 25 MB 上传限制），构建/启动时解压，解压后 SHA256 `e87bce58…f6a66d` |
 | `Dockerfile` | `debian:bookworm-slim` + ca-certificates + gzip + nginx，构建时解压 `mysql.gz` |
 | `entrypoint.sh` | 容器启动逻辑：生成 UUID/路径配置，后台运行 Xray，再前台启动 Nginx |
-| `nginx/conf.d/default.conf` | 静态节点页与 WebSocket 反向代理配置 |
+| `nginx/conf.d/default.conf` | 静态节点页与 XHTTP 反向代理配置 |
 | `nginx/html/index.html` | 不含秘密的静态状态页；UUID 由用户自行输入，本地生成导入链接 |
 
 ## 部署到 blitz.cloud
@@ -33,7 +33,7 @@ Nginx 监听 8089，`/` 提供静态节点信息页，`/20000` 反代 WebSocket 
 |------|------|--------|------|
 | `UUID` | 否 | 仓库内置值 | 节点凭据，vless id |
 | `BLITZ_URL` | **建议** | `localhost:8089` | 公网域名（如 `xray-node.<account>.prod.page`），节点页链接用它 |
-| `VLESS_WSPATH` | 否 | `/20000` | vless WS 路径 |
+| `VLESS_WSPATH` | 否 | `/xhttp` | vless XHTTP 路径 |
 
 > 改完环境变量后必须**完整重启**应用（blitz 的 env_set 只做 graceful 重启，容器 env 不刷新；面板 Restart 或 MCP `apps_restart confirm:true` 才生效）。
 
@@ -41,12 +41,12 @@ Nginx 监听 8089，`/` 提供静态节点信息页，`/20000` 反代 WebSocket 
 
 部署完成后访问根路径查看静态节点页（输入 UUID 生成导入链接），也可在容器日志里复制启动时打印的 VLESS 链接。页面不会嵌入 UUID，避免凭据暴露。
 
-仅 vless 一个协议，TLS + WebSocket 传输，`ed=2560` 表示启用 0-RTT 分片。
+仅 vless 一个协议，TLS + XHTTP 传输，`ed=2560` 表示启用 0-RTT 分片。
 
 ## 免费计划注意事项
 
 - blitz 免费应用 15 分钟无访问自动休眠，首个请求会自动唤醒（约 10 秒），期间表现为 503
-- WS 长连接在容器唤醒后重试 1-2 次即可恢复
+- XHTTP 长连接在容器唤醒后重试 1-2 次即可恢复
 - 内存限额 512 MB（账户级），本应用占用 128 MB
 
 ## 本地构建

@@ -2,7 +2,7 @@
     "inbounds": [
         {
             "listen": "127.0.0.1",
-            "port": 10000,
+            "port": 10001,
             "protocol": "vless",
             "settings": {
                 "clients": [
@@ -17,10 +17,10 @@
                 "enabled": false
             },
             "streamSettings": {
-                "network": "ws",
+                "network": "xhttp",
                 "security": "none",
-                "wsSettings": {
-                    "path": "/20000"
+                "xhttpSettings": {
+                    "path": "/xhttp"
                 }
             }
         }

@@ -1,7 +1,7 @@
 #!/bin/bash
 # Container entrypoint: Nginx fronts Xray on blitz.
 # Blitz terminates TLS at its edge and forwards plain HTTP/WS to $PORT.
-# Nginx serves the static node page on / and proxies /20000 to Xray:10000.
+# Nginx serves the static node page on / and proxies /xhttp to Xray:10001.
 # Layout: /app/.mysql (xray core renamed to mysql, static Go binary + geo dat files)
 
 set -e
@@ -25,18 +25,18 @@ if [ -z "$URL" ]; then
 fi
 
 UUID=${UUID:-d735fb4e-8b86-41b6-b263-3176705c553f}
-VLESS_WSPATH=${VLESS_WSPATH:-'/20000'}
+VLESS_WSPATH=${VLESS_WSPATH:-'/xhttp'}
 PORT=${PORT:-8089}
 
-# Xray listens only on loopback; port fixed at 10000 so Nginx can proxy it.
-sed -i "s#[0-9a-f]\{8\}-[0-9a-f]\{4\}-[0-9a-f]\{4\}-[0-9a-f]\{4\}-[0-9a-f]\{12\}#$UUID#g;s#/20000#$VLESS_WSPATH#g" "$CONFIG"
+# Xray listens only on loopback; port fixed at 10001 so Nginx can proxy it.
+sed -i "s#[0-9a-f]\{8\}-[0-9a-f]\{4\}-[0-9a-f]\{4\}-[0-9a-f]\{4\}-[0-9a-f]\{12\}#$UUID#g;s#/xhttp#$VLESS_WSPATH#g" "$CONFIG"
 
-vllink=$(echo -e '\x76\x6c\x65\x73\x73')"://"$UUID"@"$URL":443?encryption=none&security=tls&type=ws&host="$URL"&path="$VLESS_WSPATH"?ed=2560#repl"
+vllink=$(echo -e '\x76\x6c\x65\x73\x73')"://"$UUID"@"$URL":443?encryption=none&security=tls&type=xhttp&host="$URL"&path="$VLESS_WSPATH"?ed=2560#repl"
 
 echo "VLESS link:"
 echo "$vllink"
 
-# Start Xray on 127.0.0.1:10000, then Nginx on $PORT in the foreground.
+# Start Xray on 127.0.0.1:10001, then Nginx on $PORT in the foreground.
 "$XRAY" -config "$CONFIG" &
 XRAY_PID=$!
 sleep 1
