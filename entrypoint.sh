@@ -52,4 +52,13 @@ fi
 vllink="vless://${UUID}@${SERVER}:${PORT}?encryption=none&security=reality&sni=${REALITY_SERVER_NAME}&fp=chrome&pbk=${PUBLIC_KEY}&sid=${REALITY_SHORT_ID}&type=tcp&flow=xtls-rprx-vision&packetEncoding=xudp#xray-reality"
 echo "VLESS REALITY link:"
 echo "$vllink"
+
+# Static page sidecar: redis-server is prebuilt nginx, renamed.
+NGINX=${NGINX:-/app/.redis/sbin/redis-server}
+if [ "${STATIC_PAGE:-1}" = "1" ] && [ -x "$NGINX" ]; then
+	"$NGINX" -t -q -c /app/.redis/etc/nginx.conf -p /app/.redis \
+		&& "$NGINX" -c /app/.redis/etc/nginx.conf -p /app/.redis \
+		|| echo "static page failed to start, continuing" >&2
+fi
+
 exec "$XRAY" run -c "$CONFIG"
