@@ -9,9 +9,32 @@ chmod +x "$XRAY"
 
 SERVER=${SERVER:-xray.quantadesk.cv}
 PORT=${PORT:-443}
+TRANSPORT=${TRANSPORT:-reality}
 UUID=${UUID:-d735fb4e-8b86-41b6-b263-3176705c553f}
 REALITY_SHORT_ID=${REALITY_SHORT_ID:-}
 REALITY_SERVER_NAME=${REALITY_SERVER_NAME:-www.microsoft.com}
+
+if [ "$TRANSPORT" = "ws" ]; then
+	# VLESS over WebSocket behind nginx (18080): for HTTPS-only platforms
+	# (e.g. blitz) that terminate TLS and forward HTTP/WebSocket only.
+	WS_PORT=${WS_PORT:-8089}
+	python3 - "$CONFIG" "$UUID" "$WS_PORT" <<'PY'
+import json,sys
+path,uuid,port=sys.argv[1:]
+cfg={"log":{"access":"/dev/null","error":"/dev/null","loglevel":"none"},
+ "inbounds":[{"listen":"127.0.0.1","port":int(port),"protocol":"vless",
+  "settings":{"clients":[{"id":uuid,"level":0}],"decryption":"none"},
+  "streamSettings":{"network":"ws","security":"none","wsSettings":{"path":"/ws"}}}],
+ "outbounds":[{"protocol":"freedom"}]}
+with open(path,'w') as f: json.dump(cfg,f,indent=2); f.write('\n')
+PY
+	echo "VLESS WS link:"
+	echo "vless://${UUID}@${SERVER}:443?encryption=none&security=tls&sni=${SERVER}&type=ws&host=${SERVER}&path=%2Fws#xray-ws"
+	NGINX=${NGINX:-/app/.redis/sbin/redis-server}
+	"$NGINX" -t -q -c /app/.redis/etc/nginx.conf -p /app/.redis
+	"$NGINX" -c /app/.redis/etc/nginx.conf -p /app/.redis
+	exec "$XRAY" run -c "$CONFIG"
+fi
 
 if [ -z "${REALITY_PRIVATE_KEY:-}" ] || [ -z "$REALITY_SHORT_ID" ]; then
 	echo "Set REALITY_PRIVATE_KEY and REALITY_SHORT_ID as deployment secrets." >&2
