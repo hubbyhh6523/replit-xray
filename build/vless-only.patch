@@ -1,0 +1,1945 @@
+diff --git a/infra/conf/blackhole.go b/infra/conf/blackhole.go
+deleted file mode 100644
+index 7046d1e..0000000
+--- a/infra/conf/blackhole.go
++++ /dev/null
+@@ -1,42 +0,0 @@
+-package conf
+-
+-import (
+-	"encoding/base64"
+-	"strings"
+-
+-	"github.com/xtls/xray-core/common/errors"
+-	"github.com/xtls/xray-core/proxy/blackhole"
+-	"google.golang.org/protobuf/proto"
+-)
+-
+-type ResponseConfig struct {
+-	Type               string `json:"type"`
+-	CustomResponseData string `json:"customResponseData"`
+-}
+-
+-type BlackholeConfig struct {
+-	Response *ResponseConfig `json:"response"`
+-}
+-
+-func (v *BlackholeConfig) Build() (proto.Message, error) {
+-	config := new(blackhole.Config)
+-	if v.Response != nil {
+-		responseName := strings.ToLower(v.Response.Type)
+-		switch responseName {
+-		case "none", "":
+-			config.Response = &blackhole.Response{Type: "none"}
+-		case "http":
+-			config.Response = &blackhole.Response{Type: "http"}
+-		case "custom":
+-			data, err := base64.StdEncoding.DecodeString(v.Response.CustomResponseData)
+-			if err != nil {
+-				return nil, errors.New("failed to decode custom response data: " + err.Error())
+-			}
+-			config.Response = &blackhole.Response{Type: "custom", CustomResponseData: data}
+-		default:
+-			return nil, errors.New("unknown blackhole response: " + responseName)
+-		}
+-	}
+-
+-	return config, nil
+-}
+diff --git a/infra/conf/dns_proxy.go b/infra/conf/dns_proxy.go
+deleted file mode 100644
+index aabdea8..0000000
+--- a/infra/conf/dns_proxy.go
++++ /dev/null
+@@ -1,169 +0,0 @@
+-package conf
+-
+-import (
+-	"strings"
+-
+-	"github.com/xtls/xray-core/common/errors"
+-	"github.com/xtls/xray-core/common/geodata"
+-	"github.com/xtls/xray-core/common/net"
+-	"github.com/xtls/xray-core/proxy/dns"
+-	"google.golang.org/protobuf/proto"
+-)
+-
+-type DNSOutboundRuleConfig struct {
+-	Action string      `json:"action"`
+-	QType  *PortList   `json:"qType"`
+-	Domain *StringList `json:"domain"`
+-	RCode  uint32      `json:"rCode"`
+-}
+-
+-func (c *DNSOutboundRuleConfig) Build() (*dns.DNSRuleConfig, error) {
+-	rule := &dns.DNSRuleConfig{}
+-
+-	switch strings.ToLower(c.Action) {
+-	case "direct":
+-		rule.Action = dns.RuleAction_Direct
+-	case "drop":
+-		rule.Action = dns.RuleAction_Drop
+-	case "return":
+-		rule.Action = dns.RuleAction_Return
+-	case "hijack":
+-		rule.Action = dns.RuleAction_Hijack
+-	default:
+-		return nil, errors.New("unknown action: ", c.Action)
+-	}
+-
+-	if c.QType != nil {
+-		for _, r := range c.QType.Range {
+-			for qType := r.From; qType <= r.To; qType++ {
+-				rule.QType = append(rule.QType, int32(qType))
+-			}
+-		}
+-	}
+-
+-	if c.Domain != nil {
+-		rules, err := geodata.ParseDomainRules(*c.Domain, geodata.Domain_Substr)
+-		if err != nil {
+-			return nil, err
+-		}
+-		rule.Domain = rules
+-	}
+-
+-	if c.RCode > 65535 {
+-		return nil, errors.New("rCode out of range: ", c.RCode)
+-	}
+-	rule.RCode = c.RCode
+-
+-	return rule, nil
+-}
+-
+-type DNSOutboundConfig struct {
+-	RewriteNetwork Network                  `json:"rewriteNetwork"`
+-	RewriteAddress *Address                 `json:"rewriteAddress"`
+-	RewritePort    uint16                   `json:"rewritePort"`
+-	Network        Network                  `json:"network"`
+-	Address        *Address                 `json:"address"`
+-	Port           uint16                   `json:"port"`
+-	UserLevel      uint32                   `json:"userLevel"`
+-	Rules          []*DNSOutboundRuleConfig `json:"rules"`
+-	NonIPQuery     *string                  `json:"nonIPQuery"` // todo: remove legacy
+-	BlockTypes     *[]int32                 `json:"blockTypes"` // todo: remove legacy
+-}
+-
+-func (c *DNSOutboundConfig) Build() (proto.Message, error) {
+-	if len(c.Network) > 0 {
+-		c.RewriteNetwork = c.Network
+-	}
+-	if c.Address != nil {
+-		c.RewriteAddress = c.Address
+-	}
+-	if c.Port != 0 {
+-		c.RewritePort = c.Port
+-	}
+-	config := &dns.Config{
+-		RewriteServer: &net.Endpoint{
+-			Network: c.RewriteNetwork.Build(),
+-			Port:    uint32(c.RewritePort),
+-		},
+-		UserLevel: c.UserLevel,
+-	}
+-	if c.RewriteAddress != nil {
+-		config.RewriteServer.Address = c.RewriteAddress.Build()
+-	}
+-
+-	// todo: remove legacy
+-	if c.NonIPQuery != nil || c.BlockTypes != nil {
+-		if c.Rules != nil {
+-			return nil, errors.New("legacy nonIPQuery and blockTypes cannot be mixed with rules")
+-		}
+-		errors.PrintDeprecatedFeatureWarning(`"nonIPQuery" and "blockTypes"`, `"rules"`)
+-		rules, err := c.buildLegacyDNSPolicy()
+-		if err != nil {
+-			return nil, err
+-		}
+-		config.Rule = rules
+-		return config, nil
+-	}
+-
+-	for _, r := range c.Rules {
+-		rule, err := r.Build()
+-		if err != nil {
+-			return nil, err
+-		}
+-		config.Rule = append(config.Rule, rule)
+-	}
+-
+-	return config, nil
+-}
+-
+-// todo: remove legacy
+-func (c *DNSOutboundConfig) buildLegacyDNSPolicy() ([]*dns.DNSRuleConfig, error) {
+-	rules := make([]*dns.DNSRuleConfig, 0, 3)
+-
+-	mode := "reject"
+-	if c.NonIPQuery != nil && *c.NonIPQuery != "" {
+-		mode = *c.NonIPQuery
+-	}
+-	switch mode {
+-	case "", "reject", "drop", "skip":
+-	default:
+-		return nil, errors.New("unknown nonIPQuery: ", mode)
+-	}
+-
+-	if c.BlockTypes != nil && len(*c.BlockTypes) > 0 {
+-		rule := &dns.DNSRuleConfig{Action: dns.RuleAction_Drop}
+-		if mode == "reject" {
+-			rule.Action = dns.RuleAction_Return
+-			rule.RCode = 5
+-		}
+-		for _, qType := range *c.BlockTypes {
+-			if qType < 0 || qType > 65535 {
+-				return nil, errors.New("legacy blockTypes qType out of range: ", qType)
+-			}
+-			rule.QType = append(rule.QType, qType)
+-		}
+-		rules = append(rules, rule)
+-	}
+-
+-	{
+-		rule := &dns.DNSRuleConfig{Action: dns.RuleAction_Hijack}
+-		rule.QType = append(rule.QType, 1)
+-		rule.QType = append(rule.QType, 28)
+-		rules = append(rules, rule)
+-	}
+-
+-	{
+-		rule := &dns.DNSRuleConfig{Action: dns.RuleAction_Return}
+-		if mode == "reject" {
+-			rule.Action = dns.RuleAction_Return
+-			rule.RCode = 5
+-		} else if mode == "drop" {
+-			rule.Action = dns.RuleAction_Drop
+-		} else if mode == "skip" {
+-			rule.Action = dns.RuleAction_Direct
+-		}
+-		rules = append(rules, rule)
+-	}
+-
+-	return rules, nil
+-}
+diff --git a/infra/conf/dokodemo.go b/infra/conf/dokodemo.go
+deleted file mode 100644
+index f1bd1e3..0000000
+--- a/infra/conf/dokodemo.go
++++ /dev/null
+@@ -1,47 +0,0 @@
+-package conf
+-
+-import (
+-	"github.com/xtls/xray-core/common/errors"
+-	"github.com/xtls/xray-core/common/net"
+-	"github.com/xtls/xray-core/proxy/dokodemo"
+-	"google.golang.org/protobuf/proto"
+-)
+-
+-type DokodemoConfig struct {
+-	AllowedNetwork *NetworkList      `json:"allowedNetwork"`
+-	RewriteAddress *Address          `json:"rewriteAddress"`
+-	RewritePort    uint16            `json:"rewritePort"`
+-	Network        *NetworkList      `json:"network"`
+-	Address        *Address          `json:"address"`
+-	Port           uint16            `json:"port"`
+-	PortMap        map[string]string `json:"portMap"`
+-	FollowRedirect bool              `json:"followRedirect"`
+-	UserLevel      uint32            `json:"userLevel"`
+-}
+-
+-func (v *DokodemoConfig) Build() (proto.Message, error) {
+-	if v.Network != nil {
+-		v.AllowedNetwork = v.Network
+-	}
+-	if v.Address != nil {
+-		v.RewriteAddress = v.Address
+-	}
+-	if v.Port != 0 {
+-		v.RewritePort = v.Port
+-	}
+-	config := new(dokodemo.Config)
+-	config.AllowedNetworks = v.AllowedNetwork.Build()
+-	if v.RewriteAddress != nil {
+-		config.RewriteAddress = v.RewriteAddress.Build()
+-	}
+-	config.RewritePort = uint32(v.RewritePort)
+-	config.PortMap = v.PortMap
+-	for _, v := range config.PortMap {
+-		if _, _, err := net.SplitHostPort(v); err != nil {
+-			return nil, errors.New("invalid portMap: ", v).Base(err)
+-		}
+-	}
+-	config.FollowRedirect = v.FollowRedirect
+-	config.UserLevel = v.UserLevel
+-	return config, nil
+-}
+diff --git a/infra/conf/http.go b/infra/conf/http.go
+deleted file mode 100644
+index 3e1482c..0000000
+--- a/infra/conf/http.go
++++ /dev/null
+@@ -1,127 +0,0 @@
+-package conf
+-
+-import (
+-	"encoding/json"
+-
+-	"github.com/xtls/xray-core/common/errors"
+-	"github.com/xtls/xray-core/common/protocol"
+-	"github.com/xtls/xray-core/common/serial"
+-	"github.com/xtls/xray-core/proxy/http"
+-	"google.golang.org/protobuf/proto"
+-)
+-
+-type HTTPAccount struct {
+-	Username string `json:"user"`
+-	Password string `json:"pass"`
+-}
+-
+-func (v *HTTPAccount) Build() *http.Account {
+-	return &http.Account{
+-		Username: v.Username,
+-		Password: v.Password,
+-	}
+-}
+-
+-type HTTPServerConfig struct {
+-	Users       []*HTTPAccount `json:"users"`
+-	Accounts    []*HTTPAccount `json:"accounts"`
+-	Transparent bool           `json:"allowTransparent"`
+-	UserLevel   uint32         `json:"userLevel"`
+-}
+-
+-func (c *HTTPServerConfig) Build() (proto.Message, error) {
+-	config := &http.ServerConfig{
+-		AllowTransparent: c.Transparent,
+-		UserLevel:        c.UserLevel,
+-	}
+-
+-	if c.Accounts != nil {
+-		c.Users = c.Accounts
+-	}
+-	// TODO: PB
+-	if len(c.Users) > 0 {
+-		config.Accounts = make(map[string]string)
+-		for _, account := range c.Users {
+-			config.Accounts[account.Username] = account.Password
+-		}
+-	}
+-
+-	return config, nil
+-}
+-
+-type HTTPRemoteConfig struct {
+-	Address *Address          `json:"address"`
+-	Port    uint16            `json:"port"`
+-	Users   []json.RawMessage `json:"users"`
+-}
+-
+-type HTTPClientConfig struct {
+-	Address  *Address            `json:"address"`
+-	Port     uint16              `json:"port"`
+-	Level    uint32              `json:"level"`
+-	Email    string              `json:"email"`
+-	Username string              `json:"user"`
+-	Password string              `json:"pass"`
+-	Servers  []*HTTPRemoteConfig `json:"servers"`
+-	Headers  map[string]string   `json:"headers"`
+-}
+-
+-func (v *HTTPClientConfig) Build() (proto.Message, error) {
+-	config := new(http.ClientConfig)
+-	if v.Address != nil {
+-		v.Servers = []*HTTPRemoteConfig{
+-			{
+-				Address: v.Address,
+-				Port:    v.Port,
+-			},
+-		}
+-		if len(v.Username) > 0 {
+-			v.Servers[0].Users = []json.RawMessage{{}}
+-		}
+-	}
+-	if len(v.Servers) != 1 {
+-		return nil, errors.New(`HTTP settings: "servers" should have one and only one member. Multiple endpoints in "servers" should use multiple HTTP outbounds and routing balancer instead`)
+-	}
+-	for _, serverConfig := range v.Servers {
+-		if len(serverConfig.Users) > 1 {
+-			return nil, errors.New(`HTTP servers: "users" should have one member at most. Multiple members in "users" should use multiple HTTP outbounds and routing balancer instead`)
+-		}
+-		server := &protocol.ServerEndpoint{
+-			Address: serverConfig.Address.Build(),
+-			Port:    uint32(serverConfig.Port),
+-		}
+-		for _, rawUser := range serverConfig.Users {
+-			user := new(protocol.User)
+-			if v.Address != nil {
+-				user.Level = v.Level
+-				user.Email = v.Email
+-			} else {
+-				if err := json.Unmarshal(rawUser, user); err != nil {
+-					return nil, errors.New("failed to parse HTTP user").Base(err)
+-				}
+-			}
+-			account := new(HTTPAccount)
+-			if v.Address != nil {
+-				account.Username = v.Username
+-				account.Password = v.Password
+-			} else {
+-				if err := json.Unmarshal(rawUser, account); err != nil {
+-					return nil, errors.New("failed to parse HTTP account").Base(err)
+-				}
+-			}
+-			user.Account = serial.ToTypedMessage(account.Build())
+-			server.User = user
+-			break
+-		}
+-		config.Server = server
+-		break
+-	}
+-	config.Header = make([]*http.Header, 0, 32)
+-	for key, value := range v.Headers {
+-		config.Header = append(config.Header, &http.Header{
+-			Key:   key,
+-			Value: value,
+-		})
+-	}
+-	return config, nil
+-}
+diff --git a/infra/conf/hysteria.go b/infra/conf/hysteria.go
+deleted file mode 100644
+index 0c9fc3c..0000000
+--- a/infra/conf/hysteria.go
++++ /dev/null
+@@ -1,75 +0,0 @@
+-package conf
+-
+-import (
+-	"github.com/xtls/xray-core/common/errors"
+-	"github.com/xtls/xray-core/common/protocol"
+-	"github.com/xtls/xray-core/common/serial"
+-	"github.com/xtls/xray-core/common/task"
+-	"github.com/xtls/xray-core/proxy/hysteria"
+-	"github.com/xtls/xray-core/proxy/hysteria/account"
+-	"google.golang.org/protobuf/proto"
+-)
+-
+-type HysteriaClientConfig struct {
+-	Version int32    `json:"version"`
+-	Address *Address `json:"address"`
+-	Port    uint16   `json:"port"`
+-}
+-
+-func (c *HysteriaClientConfig) Build() (proto.Message, error) {
+-	if c.Version != 2 {
+-		return nil, errors.New("version != 2")
+-	}
+-
+-	config := &hysteria.ClientConfig{}
+-	config.Server = &protocol.ServerEndpoint{
+-		Address: c.Address.Build(),
+-		Port:    uint32(c.Port),
+-	}
+-
+-	return config, nil
+-}
+-
+-type HysteriaUserConfig struct {
+-	Auth  string `json:"auth"`
+-	Level uint32 `json:"level"`
+-	Email string `json:"email"`
+-}
+-
+-type HysteriaServerConfig struct {
+-	Version int32                 `json:"version"`
+-	Users   []*HysteriaUserConfig `json:"users"`
+-	Clients []*HysteriaUserConfig `json:"clients"`
+-}
+-
+-func (c *HysteriaServerConfig) Build() (proto.Message, error) {
+-	if c.Version != 2 {
+-		return nil, errors.New("version != 2")
+-	}
+-
+-	config := new(hysteria.ServerConfig)
+-
+-	if c.Clients != nil {
+-		c.Users = c.Clients
+-	}
+-	if len(c.Users) > 0 {
+-		config.Users = make([]*protocol.User, len(c.Users))
+-		processUser := func(idx int) error {
+-			user := c.Users[idx]
+-			acc := &account.Account{
+-				Auth: user.Auth,
+-			}
+-			config.Users[idx] = &protocol.User{
+-				Email:   user.Email,
+-				Level:   user.Level,
+-				Account: serial.ToTypedMessage(acc),
+-			}
+-			return nil
+-		}
+-		if err := task.ParallelForN(len(c.Users), processUser); err != nil {
+-			return nil, err
+-		}
+-	}
+-
+-	return config, nil
+-}
+diff --git a/infra/conf/loopback.go b/infra/conf/loopback.go
+deleted file mode 100644
+index ef30ddc..0000000
+--- a/infra/conf/loopback.go
++++ /dev/null
+@@ -1,24 +0,0 @@
+-package conf
+-
+-import (
+-	"github.com/xtls/xray-core/common/errors"
+-	"github.com/xtls/xray-core/proxy/loopback"
+-	"google.golang.org/protobuf/proto"
+-)
+-
+-type LoopbackConfig struct {
+-	InboundTag string          `json:"inboundTag"`
+-	Sniffing   *SniffingConfig `json:"sniffing"`
+-}
+-
+-func (l LoopbackConfig) Build() (proto.Message, error) {
+-	c := &loopback.Config{InboundTag: l.InboundTag}
+-	if l.Sniffing != nil {
+-		sc, err := l.Sniffing.Build()
+-		if err != nil {
+-			return nil, errors.New("failed to build sniffing config").Base(err)
+-		}
+-		c.Sniffing = sc
+-	}
+-	return c, nil
+-}
+diff --git a/infra/conf/masque.go b/infra/conf/masque.go
+deleted file mode 100644
+index b128ee5..0000000
+--- a/infra/conf/masque.go
++++ /dev/null
+@@ -1,103 +0,0 @@
+-package conf
+-
+-import (
+-	"net/netip"
+-	"strings"
+-
+-	"github.com/xtls/xray-core/common/errors"
+-	"github.com/xtls/xray-core/common/protocol"
+-	"github.com/xtls/xray-core/common/serial"
+-	"github.com/xtls/xray-core/proxy/masque"
+-	"google.golang.org/protobuf/proto"
+-)
+-
+-type MasqueClientConfig struct {
+-	Address   *Address `json:"address"`
+-	Port      uint16   `json:"port"`
+-	RemoteDNS []string `json:"remoteDNS"`
+-}
+-
+-func (c *MasqueClientConfig) Build() (proto.Message, error) {
+-	if c.Address == nil {
+-		return nil, errors.New(`MASQUE: "address" is not set`)
+-	}
+-	if c.Port == 0 {
+-		return nil, errors.New(`MASQUE: "port" is not set`)
+-	}
+-	for _, s := range c.RemoteDNS {
+-		if _, err := netip.ParseAddr(s); err != nil {
+-			return nil, errors.New(`MASQUE: invalid "remoteDNS" `, s).Base(err)
+-		}
+-	}
+-	return &masque.ClientConfig{
+-		Server: &protocol.ServerEndpoint{
+-			Address: c.Address.Build(),
+-			Port:    uint32(c.Port),
+-		},
+-		RemoteDns: c.RemoteDNS,
+-	}, nil
+-}
+-
+-type MasqueUserConfig struct {
+-	Pass  string `json:"pass"`
+-	Level uint32 `json:"level"`
+-	Email string `json:"email"`
+-}
+-
+-type MasqueServerConfig struct {
+-	Users   []*MasqueUserConfig `json:"users"`
+-	Clients []*MasqueUserConfig `json:"clients"`
+-	Address []string            `json:"address"`
+-	MTU     uint32              `json:"mtu"`
+-}
+-
+-func (c *MasqueServerConfig) Build() (proto.Message, error) {
+-	if c.Clients != nil {
+-		c.Users = c.Clients
+-	}
+-	config := &masque.ServerConfig{
+-		Address: c.Address,
+-		Mtu:     c.MTU,
+-	}
+-	emails := make(map[string]bool)
+-	for _, user := range c.Users {
+-		if user.Email == "" {
+-			return nil, errors.New(`MASQUE: "email" is empty`)
+-		}
+-		if strings.Contains(user.Email, ":") {
+-			return nil, errors.New(`MASQUE: invalid "email" `, user.Email)
+-		}
+-		if user.Pass == "" {
+-			return nil, errors.New(`MASQUE: "pass" of `, user.Email, ` is empty`)
+-		}
+-		email := strings.ToLower(user.Email)
+-		if emails[email] {
+-			return nil, errors.New(`MASQUE: duplicate "email" `, user.Email)
+-		}
+-		emails[email] = true
+-		config.Users = append(config.Users, &protocol.User{
+-			Email:   user.Email,
+-			Level:   user.Level,
+-			Account: serial.ToTypedMessage(&masque.Account{Password: user.Pass}),
+-		})
+-	}
+-	if len(c.Address) == 0 {
+-		return nil, errors.New(`MASQUE: "address" is not set`)
+-	}
+-	var v4, v6 bool
+-	for _, s := range c.Address {
+-		prefix, err := netip.ParsePrefix(s)
+-		if err != nil {
+-			return nil, errors.New(`MASQUE: invalid "address" `, s).Base(err)
+-		}
+-		if prefix.Addr().Is4() && v4 || prefix.Addr().Is6() && v6 {
+-			return nil, errors.New(`MASQUE: "address" takes at most one IPv4 and one IPv6 prefix`)
+-		}
+-		v4 = v4 || prefix.Addr().Is4()
+-		v6 = v6 || prefix.Addr().Is6()
+-	}
+-	if c.MTU != 0 && (c.MTU < 1280 || c.MTU > 65535) {
+-		return nil, errors.New(`MASQUE: "mtu" must be between 1280 and 65535`)
+-	}
+-	return config, nil
+-}
+diff --git a/infra/conf/shadowsocks.go b/infra/conf/shadowsocks.go
+deleted file mode 100644
+index 13862dd..0000000
+--- a/infra/conf/shadowsocks.go
++++ /dev/null
+@@ -1,257 +0,0 @@
+-package conf
+-
+-import (
+-	"strings"
+-
+-	"github.com/xtls/xray-core/common/errors"
+-	"github.com/xtls/xray-core/common/protocol"
+-	"github.com/xtls/xray-core/common/serial"
+-	"github.com/xtls/xray-core/common/task"
+-	"github.com/xtls/xray-core/proxy/shadowsocks"
+-	"github.com/xtls/xray-core/proxy/shadowsocks_2022"
+-	"google.golang.org/protobuf/proto"
+-)
+-
+-func cipherFromString(c string) shadowsocks.CipherType {
+-	switch strings.ToLower(c) {
+-	case "aes-128-gcm", "aead_aes_128_gcm":
+-		return shadowsocks.CipherType_AES_128_GCM
+-	case "aes-256-gcm", "aead_aes_256_gcm":
+-		return shadowsocks.CipherType_AES_256_GCM
+-	case "chacha20-poly1305", "aead_chacha20_poly1305", "chacha20-ietf-poly1305":
+-		return shadowsocks.CipherType_CHACHA20_POLY1305
+-	case "xchacha20-poly1305", "aead_xchacha20_poly1305", "xchacha20-ietf-poly1305":
+-		return shadowsocks.CipherType_XCHACHA20_POLY1305
+-	default:
+-		return shadowsocks.CipherType_UNKNOWN
+-	}
+-}
+-
+-type ShadowsocksUserConfig struct {
+-	Cipher   string   `json:"method"`
+-	Password string   `json:"password"`
+-	Level    byte     `json:"level"`
+-	Email    string   `json:"email"`
+-	Address  *Address `json:"address"`
+-	Port     uint16   `json:"port"`
+-}
+-
+-type ShadowsocksServerConfig struct {
+-	Cipher      string                   `json:"method"`
+-	Password    string                   `json:"password"`
+-	Level       byte                     `json:"level"`
+-	Email       string                   `json:"email"`
+-	Users       []*ShadowsocksUserConfig `json:"users"`
+-	Clients     []*ShadowsocksUserConfig `json:"clients"`
+-	NetworkList *NetworkList             `json:"network"`
+-}
+-
+-func (v *ShadowsocksServerConfig) Build() (proto.Message, error) {
+-	errors.PrintNonRemovalDeprecatedFeatureWarning("Shadowsocks (with no Forward Secrecy, etc.)", "VLESS Encryption")
+-
+-	if v.Clients != nil {
+-		v.Users = v.Clients
+-	}
+-
+-	if _, err := shadowsocks_2022.GetCipherMethod(v.Cipher); err == nil {
+-		return buildShadowsocks2022(v)
+-	}
+-
+-	config := new(shadowsocks.ServerConfig)
+-	config.Network = v.NetworkList.Build()
+-
+-	if v.Users != nil {
+-		if len(v.Users) > 0 {
+-			config.Users = make([]*protocol.User, len(v.Users))
+-			processUser := func(idx int) error {
+-				user := v.Users[idx]
+-				account := &shadowsocks.Account{
+-					Password:   user.Password,
+-					CipherType: cipherFromString(user.Cipher),
+-				}
+-				if account.Password == "" {
+-					return errors.New("Shadowsocks password is not specified.")
+-				}
+-				if account.CipherType < shadowsocks.CipherType_AES_128_GCM ||
+-					account.CipherType > shadowsocks.CipherType_XCHACHA20_POLY1305 {
+-					return errors.New("unsupported cipher method: ", user.Cipher)
+-				}
+-				config.Users[idx] = &protocol.User{
+-					Email:   user.Email,
+-					Level:   uint32(user.Level),
+-					Account: serial.ToTypedMessage(account),
+-				}
+-				return nil
+-			}
+-			if err := task.ParallelForN(len(v.Users), processUser); err != nil {
+-				return nil, err
+-			}
+-		}
+-	} else {
+-		account := &shadowsocks.Account{
+-			Password:   v.Password,
+-			CipherType: cipherFromString(v.Cipher),
+-		}
+-		if account.Password == "" {
+-			return nil, errors.New("Shadowsocks password is not specified.")
+-		}
+-		if account.CipherType == shadowsocks.CipherType_UNKNOWN {
+-			return nil, errors.New("unknown cipher method: ", v.Cipher)
+-		}
+-		config.Users = append(config.Users, &protocol.User{
+-			Email:   v.Email,
+-			Level:   uint32(v.Level),
+-			Account: serial.ToTypedMessage(account),
+-		})
+-	}
+-
+-	return config, nil
+-}
+-
+-func buildShadowsocks2022(v *ShadowsocksServerConfig) (proto.Message, error) {
+-	v.Cipher = strings.ToLower(v.Cipher)
+-	if len(v.Users) == 0 {
+-		config := new(shadowsocks_2022.ServerConfig)
+-		config.Method = v.Cipher
+-		config.Key = v.Password
+-		config.Network = v.NetworkList.Build()
+-		config.Email = v.Email
+-		config.Level = int32(v.Level)
+-		return config, nil
+-	}
+-
+-	if v.Cipher == "" {
+-		return nil, errors.New("shadowsocks 2022 (multi-user): missing server method")
+-	}
+-	if !strings.Contains(v.Cipher, "aes") {
+-		return nil, errors.New("shadowsocks 2022 (multi-user): only blake3-aes-*-gcm methods are supported")
+-	}
+-
+-	if v.Users[0].Address == nil {
+-		config := new(shadowsocks_2022.MultiUserServerConfig)
+-		config.Method = v.Cipher
+-		config.Key = v.Password
+-		config.Network = v.NetworkList.Build()
+-
+-		config.Users = make([]*protocol.User, len(v.Users))
+-		processUser := func(idx int) error {
+-			user := v.Users[idx]
+-			if user.Cipher != "" {
+-				return errors.New("shadowsocks 2022 (multi-user): users must have empty method")
+-			}
+-			account := &shadowsocks_2022.Account{
+-				Key: user.Password,
+-			}
+-			config.Users[idx] = &protocol.User{
+-				Email:   user.Email,
+-				Level:   uint32(user.Level),
+-				Account: serial.ToTypedMessage(account),
+-			}
+-			return nil
+-		}
+-		if err := task.ParallelForN(len(v.Users), processUser); err != nil {
+-			return nil, err
+-		}
+-		return config, nil
+-	}
+-
+-	config := new(shadowsocks_2022.RelayServerConfig)
+-	config.Method = v.Cipher
+-	config.Key = v.Password
+-	config.Network = v.NetworkList.Build()
+-	for _, user := range v.Users {
+-		if user.Cipher != "" {
+-			return nil, errors.New("shadowsocks 2022 (relay): users must have empty method")
+-		}
+-		if user.Address == nil {
+-			return nil, errors.New("shadowsocks 2022 (relay): all users must have relay address")
+-		}
+-		config.Destinations = append(config.Destinations, &shadowsocks_2022.RelayDestination{
+-			Key:     user.Password,
+-			Email:   user.Email,
+-			Address: user.Address.Build(),
+-			Port:    uint32(user.Port),
+-			Level:   int32(user.Level),
+-		})
+-	}
+-	return config, nil
+-}
+-
+-type ShadowsocksServerTarget struct {
+-	Address  *Address `json:"address"`
+-	Port     uint16   `json:"port"`
+-	Level    byte     `json:"level"`
+-	Email    string   `json:"email"`
+-	Cipher   string   `json:"method"`
+-	Password string   `json:"password"`
+-}
+-
+-type ShadowsocksClientConfig struct {
+-	Address  *Address                   `json:"address"`
+-	Port     uint16                     `json:"port"`
+-	Level    byte                       `json:"level"`
+-	Email    string                     `json:"email"`
+-	Cipher   string                     `json:"method"`
+-	Password string                     `json:"password"`
+-	Servers  []*ShadowsocksServerTarget `json:"servers"`
+-}
+-
+-func (v *ShadowsocksClientConfig) Build() (proto.Message, error) {
+-	errors.PrintNonRemovalDeprecatedFeatureWarning("Shadowsocks (with no Forward Secrecy, etc.)", "VLESS Encryption")
+-
+-	if v.Address != nil {
+-		v.Servers = []*ShadowsocksServerTarget{
+-			{
+-				Address:  v.Address,
+-				Port:     v.Port,
+-				Level:    v.Level,
+-				Email:    v.Email,
+-				Cipher:   v.Cipher,
+-				Password: v.Password,
+-			},
+-		}
+-	}
+-	if len(v.Servers) != 1 {
+-		return nil, errors.New(`Shadowsocks settings: "servers" should have one and only one member. Multiple endpoints in "servers" should use multiple Shadowsocks outbounds and routing balancer instead`)
+-	}
+-
+-	server := v.Servers[0]
+-	if server.Address == nil {
+-		return nil, errors.New("Shadowsocks server address is not set.")
+-	}
+-	if server.Port == 0 {
+-		return nil, errors.New("Invalid Shadowsocks port.")
+-	}
+-	if server.Password == "" {
+-		return nil, errors.New("Shadowsocks password is not specified.")
+-	}
+-
+-	if _, err := shadowsocks_2022.GetCipherMethod(server.Cipher); err == nil {
+-		config := new(shadowsocks_2022.ClientConfig)
+-		config.Address = server.Address.Build()
+-		config.Port = uint32(server.Port)
+-		config.Method = server.Cipher
+-		config.Key = server.Password
+-		return config, nil
+-	}
+-	config := new(shadowsocks.ClientConfig)
+-	account := &shadowsocks.Account{
+-		Password: server.Password,
+-	}
+-	account.CipherType = cipherFromString(server.Cipher)
+-	if account.CipherType == shadowsocks.CipherType_UNKNOWN {
+-		return nil, errors.New("unknown cipher method: ", server.Cipher)
+-	}
+-	ss := &protocol.ServerEndpoint{
+-		Address: server.Address.Build(),
+-		Port:    uint32(server.Port),
+-		User: &protocol.User{
+-			Level:   uint32(server.Level),
+-			Email:   server.Email,
+-			Account: serial.ToTypedMessage(account),
+-		},
+-	}
+-	config.Server = ss
+-
+-	return config, nil
+-}
+diff --git a/infra/conf/socks.go b/infra/conf/socks.go
+deleted file mode 100644
+index 33e290b..0000000
+--- a/infra/conf/socks.go
++++ /dev/null
+@@ -1,137 +0,0 @@
+-package conf
+-
+-import (
+-	"encoding/json"
+-
+-	"github.com/xtls/xray-core/common/errors"
+-	"github.com/xtls/xray-core/common/protocol"
+-	"github.com/xtls/xray-core/common/serial"
+-	"github.com/xtls/xray-core/proxy/socks"
+-	"google.golang.org/protobuf/proto"
+-)
+-
+-type SocksAccount struct {
+-	Username string `json:"user"`
+-	Password string `json:"pass"`
+-}
+-
+-func (v *SocksAccount) Build() *socks.Account {
+-	return &socks.Account{
+-		Username: v.Username,
+-		Password: v.Password,
+-	}
+-}
+-
+-const (
+-	AuthMethodNoAuth   = "noauth"
+-	AuthMethodUserPass = "password"
+-)
+-
+-type SocksServerConfig struct {
+-	AuthMethod string          `json:"auth"`
+-	Users      []*SocksAccount `json:"users"`
+-	Accounts   []*SocksAccount `json:"accounts"`
+-	UDP        bool            `json:"udp"`
+-	Host       *Address        `json:"ip"`
+-	UserLevel  uint32          `json:"userLevel"`
+-}
+-
+-func (v *SocksServerConfig) Build() (proto.Message, error) {
+-	config := new(socks.ServerConfig)
+-	switch v.AuthMethod {
+-	case AuthMethodNoAuth:
+-		config.AuthType = socks.AuthType_NO_AUTH
+-	case AuthMethodUserPass:
+-		config.AuthType = socks.AuthType_PASSWORD
+-	default:
+-		config.AuthType = socks.AuthType_NO_AUTH
+-	}
+-
+-	if v.Accounts != nil {
+-		v.Users = v.Accounts
+-	}
+-	// TODO: PB
+-	if len(v.Users) > 0 {
+-		config.Accounts = make(map[string]string, len(v.Users))
+-		for _, account := range v.Users {
+-			config.Accounts[account.Username] = account.Password
+-		}
+-	}
+-
+-	config.UdpEnabled = v.UDP
+-	if v.Host != nil {
+-		config.Address = v.Host.Build()
+-	}
+-
+-	config.UserLevel = v.UserLevel
+-	return config, nil
+-}
+-
+-type SocksRemoteConfig struct {
+-	Address *Address          `json:"address"`
+-	Port    uint16            `json:"port"`
+-	Users   []json.RawMessage `json:"users"`
+-}
+-
+-type SocksClientConfig struct {
+-	Address  *Address             `json:"address"`
+-	Port     uint16               `json:"port"`
+-	Level    uint32               `json:"level"`
+-	Email    string               `json:"email"`
+-	Username string               `json:"user"`
+-	Password string               `json:"pass"`
+-	Servers  []*SocksRemoteConfig `json:"servers"`
+-}
+-
+-func (v *SocksClientConfig) Build() (proto.Message, error) {
+-	config := new(socks.ClientConfig)
+-	if v.Address != nil {
+-		v.Servers = []*SocksRemoteConfig{
+-			{
+-				Address: v.Address,
+-				Port:    v.Port,
+-			},
+-		}
+-		if len(v.Username) > 0 {
+-			v.Servers[0].Users = []json.RawMessage{{}}
+-		}
+-	}
+-	if len(v.Servers) != 1 {
+-		return nil, errors.New(`SOCKS settings: "servers" should have one and only one member. Multiple endpoints in "servers" should use multiple SOCKS outbounds and routing balancer instead`)
+-	}
+-	for _, serverConfig := range v.Servers {
+-		if len(serverConfig.Users) > 1 {
+-			return nil, errors.New(`SOCKS servers: "users" should have one member at most. Multiple members in "users" should use multiple SOCKS outbounds and routing balancer instead`)
+-		}
+-		server := &protocol.ServerEndpoint{
+-			Address: serverConfig.Address.Build(),
+-			Port:    uint32(serverConfig.Port),
+-		}
+-		for _, rawUser := range serverConfig.Users {
+-			user := new(protocol.User)
+-			if v.Address != nil {
+-				user.Level = v.Level
+-				user.Email = v.Email
+-			} else {
+-				if err := json.Unmarshal(rawUser, user); err != nil {
+-					return nil, errors.New("failed to parse Socks user").Base(err)
+-				}
+-			}
+-			account := new(SocksAccount)
+-			if v.Address != nil {
+-				account.Username = v.Username
+-				account.Password = v.Password
+-			} else {
+-				if err := json.Unmarshal(rawUser, account); err != nil {
+-					return nil, errors.New("failed to parse socks account").Base(err)
+-				}
+-			}
+-			user.Account = serial.ToTypedMessage(account.Build())
+-			server.User = user
+-			break
+-		}
+-		config.Server = server
+-		break
+-	}
+-	return config, nil
+-}
+diff --git a/infra/conf/trojan.go b/infra/conf/trojan.go
+deleted file mode 100644
+index 0848137..0000000
+--- a/infra/conf/trojan.go
++++ /dev/null
+@@ -1,205 +0,0 @@
+-package conf
+-
+-import (
+-	"encoding/json"
+-	"path/filepath"
+-	"runtime"
+-	"strconv"
+-	"strings"
+-	"syscall"
+-
+-	"github.com/xtls/xray-core/common/errors"
+-	"github.com/xtls/xray-core/common/net"
+-	"github.com/xtls/xray-core/common/protocol"
+-	"github.com/xtls/xray-core/common/serial"
+-	"github.com/xtls/xray-core/common/task"
+-	"github.com/xtls/xray-core/proxy/trojan"
+-	"google.golang.org/protobuf/proto"
+-)
+-
+-// TrojanServerTarget is configuration of a single trojan server
+-type TrojanServerTarget struct {
+-	Address  *Address `json:"address"`
+-	Port     uint16   `json:"port"`
+-	Level    byte     `json:"level"`
+-	Email    string   `json:"email"`
+-	Password string   `json:"password"`
+-	Flow     string   `json:"flow"`
+-}
+-
+-// TrojanClientConfig is configuration of trojan servers
+-type TrojanClientConfig struct {
+-	Address  *Address              `json:"address"`
+-	Port     uint16                `json:"port"`
+-	Level    byte                  `json:"level"`
+-	Email    string                `json:"email"`
+-	Password string                `json:"password"`
+-	Flow     string                `json:"flow"`
+-	Servers  []*TrojanServerTarget `json:"servers"`
+-}
+-
+-// Build implements Buildable
+-func (c *TrojanClientConfig) Build() (proto.Message, error) {
+-	errors.PrintNonRemovalDeprecatedFeatureWarning("Trojan (with no Flow, etc.)", "VLESS with Flow & Seed")
+-
+-	if c.Address != nil {
+-		c.Servers = []*TrojanServerTarget{
+-			{
+-				Address:  c.Address,
+-				Port:     c.Port,
+-				Level:    c.Level,
+-				Email:    c.Email,
+-				Password: c.Password,
+-				Flow:     c.Flow,
+-			},
+-		}
+-	}
+-	if len(c.Servers) != 1 {
+-		return nil, errors.New(`Trojan settings: "servers" should have one and only one member. Multiple endpoints in "servers" should use multiple Trojan outbounds and routing balancer instead`)
+-	}
+-
+-	config := &trojan.ClientConfig{}
+-
+-	for _, rec := range c.Servers {
+-		if rec.Address == nil {
+-			return nil, errors.New("Trojan server address is not set.")
+-		}
+-		if rec.Port == 0 {
+-			return nil, errors.New("Invalid Trojan port.")
+-		}
+-		if rec.Password == "" {
+-			return nil, errors.New("Trojan password is not specified.")
+-		}
+-		if rec.Flow != "" {
+-			return nil, errors.PrintRemovedFeatureError(`Flow for Trojan`, ``)
+-		}
+-
+-		config.Server = &protocol.ServerEndpoint{
+-			Address: rec.Address.Build(),
+-			Port:    uint32(rec.Port),
+-			User: &protocol.User{
+-				Level: uint32(rec.Level),
+-				Email: rec.Email,
+-				Account: serial.ToTypedMessage(&trojan.Account{
+-					Password: rec.Password,
+-				}),
+-			},
+-		}
+-
+-		break
+-	}
+-
+-	return config, nil
+-}
+-
+-// TrojanInboundFallback is fallback configuration
+-type TrojanInboundFallback struct {
+-	Name string          `json:"name"`
+-	Alpn string          `json:"alpn"`
+-	Path string          `json:"path"`
+-	Type string          `json:"type"`
+-	Dest json.RawMessage `json:"dest"`
+-	Xver uint64          `json:"xver"`
+-}
+-
+-// TrojanUserConfig is user configuration
+-type TrojanUserConfig struct {
+-	Password string `json:"password"`
+-	Level    byte   `json:"level"`
+-	Email    string `json:"email"`
+-	Flow     string `json:"flow"`
+-}
+-
+-// TrojanServerConfig is Inbound configuration
+-type TrojanServerConfig struct {
+-	Users     []*TrojanUserConfig      `json:"users"`
+-	Clients   []*TrojanUserConfig      `json:"clients"`
+-	Fallbacks []*TrojanInboundFallback `json:"fallbacks"`
+-}
+-
+-// Build implements Buildable
+-func (c *TrojanServerConfig) Build() (proto.Message, error) {
+-	errors.PrintNonRemovalDeprecatedFeatureWarning("Trojan (with no Flow, etc.)", "VLESS with Flow & Seed")
+-
+-	if c.Clients != nil {
+-		c.Users = c.Clients
+-	}
+-
+-	config := &trojan.ServerConfig{
+-		Users: make([]*protocol.User, len(c.Users)),
+-	}
+-
+-	processClient := func(idx int) error {
+-		rawUser := c.Users[idx]
+-		if rawUser.Flow != "" {
+-			return errors.PrintRemovedFeatureError(`Flow for Trojan`, ``)
+-		}
+-
+-		config.Users[idx] = &protocol.User{
+-			Level: uint32(rawUser.Level),
+-			Email: rawUser.Email,
+-			Account: serial.ToTypedMessage(&trojan.Account{
+-				Password: rawUser.Password,
+-			}),
+-		}
+-		return nil
+-	}
+-	if err := task.ParallelForN(len(c.Users), processClient); err != nil {
+-		return nil, err
+-	}
+-
+-	for _, fb := range c.Fallbacks {
+-		var i uint16
+-		var s string
+-		if err := json.Unmarshal(fb.Dest, &i); err == nil {
+-			s = strconv.Itoa(int(i))
+-		} else {
+-			_ = json.Unmarshal(fb.Dest, &s)
+-		}
+-		config.Fallbacks = append(config.Fallbacks, &trojan.Fallback{
+-			Name: fb.Name,
+-			Alpn: fb.Alpn,
+-			Path: fb.Path,
+-			Type: fb.Type,
+-			Dest: s,
+-			Xver: fb.Xver,
+-		})
+-	}
+-	for _, fb := range config.Fallbacks {
+-		/*
+-			if fb.Alpn == "h2" && fb.Path != "" {
+-				return nil, errors.New(`Trojan fallbacks: "alpn":"h2" doesn't support "path"`)
+-			}
+-		*/
+-		if fb.Path != "" && fb.Path[0] != '/' {
+-			return nil, errors.New(`Trojan fallbacks: "path" must be empty or start with "/"`)
+-		}
+-		if fb.Type == "" && fb.Dest != "" {
+-			if fb.Dest == "serve-ws-none" {
+-				fb.Type = "serve"
+-			} else if filepath.IsAbs(fb.Dest) || fb.Dest[0] == '@' {
+-				fb.Type = "unix"
+-				if strings.HasPrefix(fb.Dest, "@@") && (runtime.GOOS == "linux" || runtime.GOOS == "android") {
+-					fullAddr := make([]byte, len(syscall.RawSockaddrUnix{}.Path)) // may need padding to work with haproxy
+-					copy(fullAddr, fb.Dest[1:])
+-					fb.Dest = string(fullAddr)
+-				}
+-			} else {
+-				if _, err := strconv.Atoi(fb.Dest); err == nil {
+-					fb.Dest = "localhost:" + fb.Dest
+-				}
+-				if _, _, err := net.SplitHostPort(fb.Dest); err == nil {
+-					fb.Type = "tcp"
+-				}
+-			}
+-		}
+-		if fb.Type == "" {
+-			return nil, errors.New(`Trojan fallbacks: please fill in a valid value for every "dest"`)
+-		}
+-		if fb.Xver > 2 {
+-			return nil, errors.New(`Trojan fallbacks: invalid PROXY protocol version, "xver" only accepts 0, 1, 2`)
+-		}
+-	}
+-
+-	return config, nil
+-}
+diff --git a/infra/conf/tun.go b/infra/conf/tun.go
+deleted file mode 100644
+index 163a895..0000000
+--- a/infra/conf/tun.go
++++ /dev/null
+@@ -1,137 +0,0 @@
+-package conf
+-
+-import (
+-	"crypto/rand"
+-	"fmt"
+-	"math/big"
+-	"net"
+-	"runtime"
+-	"strconv"
+-
+-	"github.com/xtls/xray-core/common/errors"
+-	"github.com/xtls/xray-core/proxy/tun"
+-	"google.golang.org/protobuf/proto"
+-)
+-
+-type TunConfig struct {
+-	Name                   string   `json:"name"`
+-	Desc                   string   `json:"desc"`
+-	MTU                    uint32   `json:"mtu"`
+-	Gateway                []string `json:"gateway"`
+-	DNS                    []string `json:"dns"`
+-	UserLevel              uint32   `json:"userLevel"`
+-	AutoSystemRoutingTable []string `json:"autoSystemRoutingTable"`
+-	AutoOutboundsInterface *string  `json:"autoOutboundsInterface"`
+-	AutoSystemDnsToGateway bool     `json:"autoSystemDnsToGateway"`
+-	AutoSystemWfpBlockLeak []string `json:"autoSystemWfpBlockLeak"`
+-}
+-
+-func (v *TunConfig) Build() (proto.Message, error) {
+-	config := &tun.Config{
+-		Name:                   v.Name,
+-		Desc:                   v.Desc,
+-		MTU:                    v.MTU,
+-		Gateway:                v.Gateway,
+-		DNS:                    v.DNS,
+-		UserLevel:              v.UserLevel,
+-		AutoSystemRoutingTable: v.AutoSystemRoutingTable,
+-		AutoSystemDnsToGateway: v.AutoSystemDnsToGateway,
+-	}
+-	leaks, err := tun.ExpandWfpBlockLeak(v.AutoSystemWfpBlockLeak)
+-	if err != nil {
+-		return nil, err
+-	}
+-	config.AutoSystemWfpBlockLeak = leaks
+-	// Each option needs other settings on the system it takes effect on: the
+-	// filters go along with the routes of autoSystemRoutingTable, keeping the
+-	// system's DNS inside the TUN needs DNS servers on it, and
+-	// autoSystemDnsToGateway points the system DNS at the gateway.
+-	switch runtime.GOOS {
+-	case "windows":
+-		if len(leaks) > 0 && len(v.AutoSystemRoutingTable) == 0 {
+-			return nil, errors.New("autoSystemWfpBlockLeak needs autoSystemRoutingTable to be set")
+-		}
+-		if tun.BlocksSystemDNS(leaks) && len(v.DNS) == 0 {
+-			return nil, errors.New(`autoSystemWfpBlockLeak "all", "allexceptlan", "dns", "windnsclient", or TCP or UDP port 53, needs dns to be set`)
+-		}
+-	case "linux", "freebsd":
+-		if v.AutoSystemDnsToGateway && len(v.Gateway) == 0 {
+-			return nil, errors.New("autoSystemDnsToGateway needs gateway to be set")
+-		}
+-	}
+-	if v.AutoOutboundsInterface != nil {
+-		config.AutoOutboundsInterface = *v.AutoOutboundsInterface
+-	}
+-	if len(v.AutoSystemRoutingTable) > 0 && v.AutoOutboundsInterface == nil {
+-		config.AutoOutboundsInterface = "auto"
+-	}
+-
+-	if config.Name == "" {
+-		name, err := GetAvailableTunName()
+-		if err != nil {
+-			return nil, err
+-		}
+-		config.Name = name
+-	}
+-	if config.Desc == "" {
+-		config.Desc = "Wintun"
+-	}
+-	if config.MTU == 0 {
+-		config.MTU = 1500
+-	}
+-	return config, nil
+-}
+-
+-const (
+-	tunNamePrefix = "utun"
+-	minTunIndex   = 10
+-	maxTunIndex   = 1024
+-)
+-
+-func GetAvailableTunName() (string, error) {
+-	interfaces, err := net.Interfaces()
+-	if err != nil {
+-		return "", fmt.Errorf("fail to get system interface information: %w", err)
+-	}
+-
+-	usedNames := make(map[string]struct{}, len(interfaces))
+-	for _, iface := range interfaces {
+-		usedNames[iface.Name] = struct{}{}
+-	}
+-
+-	startIndex, err := randomInt(minTunIndex, maxTunIndex)
+-	if err != nil {
+-		return "", fmt.Errorf("fail to generate valid tun name: %w", err)
+-	}
+-
+-	rangeSize := maxTunIndex - minTunIndex + 1
+-
+-	for offset := 0; offset < rangeSize; offset++ {
+-		index := minTunIndex + (startIndex-minTunIndex+offset)%rangeSize
+-		name := tunNamePrefix + strconv.Itoa(index)
+-
+-		if _, exists := usedNames[name]; !exists {
+-			return name, nil
+-		}
+-	}
+-
+-	return "", fmt.Errorf(
+-		"no available TUN interface name in range %s%d-%s%d",
+-		tunNamePrefix,
+-		minTunIndex,
+-		tunNamePrefix,
+-		maxTunIndex,
+-	)
+-}
+-
+-func randomInt(min, max int) (int, error) {
+-	value, err := rand.Int(
+-		rand.Reader,
+-		big.NewInt(int64(max-min+1)),
+-	)
+-	if err != nil {
+-		return 0, err
+-	}
+-
+-	return min + int(value.Int64()), nil
+-}
+diff --git a/infra/conf/vmess.go b/infra/conf/vmess.go
+deleted file mode 100644
+index 6ff2746..0000000
+--- a/infra/conf/vmess.go
++++ /dev/null
+@@ -1,185 +0,0 @@
+-package conf
+-
+-import (
+-	"encoding/json"
+-	"strings"
+-
+-	"github.com/xtls/xray-core/common/errors"
+-	"github.com/xtls/xray-core/common/protocol"
+-	"github.com/xtls/xray-core/common/serial"
+-	"github.com/xtls/xray-core/common/task"
+-	"github.com/xtls/xray-core/common/uuid"
+-	"github.com/xtls/xray-core/proxy/vmess"
+-	"github.com/xtls/xray-core/proxy/vmess/inbound"
+-	"github.com/xtls/xray-core/proxy/vmess/outbound"
+-	"google.golang.org/protobuf/proto"
+-)
+-
+-type VMessAccount struct {
+-	ID          string `json:"id"`
+-	Security    string `json:"security"`
+-	Experiments string `json:"experiments"`
+-}
+-
+-// Build implements Buildable
+-func (a *VMessAccount) Build() *vmess.Account {
+-	var st protocol.SecurityType
+-	switch strings.ToLower(a.Security) {
+-	case "aes-128-gcm":
+-		st = protocol.SecurityType_AES128_GCM
+-	case "chacha20-poly1305":
+-		st = protocol.SecurityType_CHACHA20_POLY1305
+-	case "auto":
+-		st = protocol.SecurityType_AUTO
+-	default:
+-		st = protocol.SecurityType_AUTO
+-	}
+-	return &vmess.Account{
+-		Id: a.ID,
+-		SecuritySettings: &protocol.SecurityConfig{
+-			Type: st,
+-		},
+-		TestsEnabled: a.Experiments,
+-	}
+-}
+-
+-type VMessDefaultConfig struct {
+-	Level byte `json:"level"`
+-}
+-
+-// Build implements Buildable
+-func (c *VMessDefaultConfig) Build() *inbound.DefaultConfig {
+-	config := new(inbound.DefaultConfig)
+-	config.Level = uint32(c.Level)
+-	return config
+-}
+-
+-type VMessInboundConfig struct {
+-	Users    []json.RawMessage   `json:"users"`
+-	Clients  []json.RawMessage   `json:"clients"`
+-	Defaults *VMessDefaultConfig `json:"default"`
+-}
+-
+-// Build implements Buildable
+-func (c *VMessInboundConfig) Build() (proto.Message, error) {
+-	errors.PrintNonRemovalDeprecatedFeatureWarning("VMess (with no Forward Secrecy, etc.)", "VLESS Encryption")
+-
+-	config := &inbound.Config{}
+-
+-	if c.Defaults != nil {
+-		config.Default = c.Defaults.Build()
+-	}
+-
+-	if c.Clients != nil {
+-		c.Users = c.Clients
+-	}
+-	config.User = make([]*protocol.User, len(c.Users))
+-	processUser := func(idx int) error {
+-		rawData := c.Users[idx]
+-		user := new(protocol.User)
+-		if err := json.Unmarshal(rawData, user); err != nil {
+-			return errors.New("invalid VMess user").Base(err)
+-		}
+-		account := new(VMessAccount)
+-		if err := json.Unmarshal(rawData, account); err != nil {
+-			return errors.New("invalid VMess user").Base(err)
+-		}
+-
+-		u, err := uuid.ParseString(account.ID)
+-		if err != nil {
+-			return err
+-		}
+-		account.ID = u.String()
+-
+-		user.Account = serial.ToTypedMessage(account.Build())
+-		config.User[idx] = user
+-		return nil
+-	}
+-	if err := task.ParallelForN(len(c.Users), processUser); err != nil {
+-		return nil, err
+-	}
+-
+-	return config, nil
+-}
+-
+-type VMessOutboundTarget struct {
+-	Address *Address          `json:"address"`
+-	Port    uint16            `json:"port"`
+-	Users   []json.RawMessage `json:"users"`
+-}
+-
+-type VMessOutboundConfig struct {
+-	Address     *Address               `json:"address"`
+-	Port        uint16                 `json:"port"`
+-	Level       uint32                 `json:"level"`
+-	Email       string                 `json:"email"`
+-	ID          string                 `json:"id"`
+-	Security    string                 `json:"security"`
+-	Experiments string                 `json:"experiments"`
+-	Receivers   []*VMessOutboundTarget `json:"vnext"`
+-}
+-
+-// Build implements Buildable
+-func (c *VMessOutboundConfig) Build() (proto.Message, error) {
+-	errors.PrintNonRemovalDeprecatedFeatureWarning("VMess (with no Forward Secrecy, etc.)", "VLESS Encryption")
+-
+-	config := new(outbound.Config)
+-	if c.Address != nil {
+-		c.Receivers = []*VMessOutboundTarget{
+-			{
+-				Address: c.Address,
+-				Port:    c.Port,
+-				Users:   []json.RawMessage{{}},
+-			},
+-		}
+-	}
+-	if len(c.Receivers) != 1 {
+-		return nil, errors.New(`VMess settings: "vnext" should have one and only one member. Multiple endpoints in "vnext" should use multiple VMess outbounds and routing balancer instead`)
+-	}
+-	for _, rec := range c.Receivers {
+-		if len(rec.Users) != 1 {
+-			return nil, errors.New(`VMess vnext: "users" should have one and only one member. Multiple members in "users" should use multiple VMess outbounds and routing balancer instead`)
+-		}
+-		if rec.Address == nil {
+-			return nil, errors.New(`VMess vnext: "address" is not set`)
+-		}
+-		spec := &protocol.ServerEndpoint{
+-			Address: rec.Address.Build(),
+-			Port:    uint32(rec.Port),
+-		}
+-		for _, rawUser := range rec.Users {
+-			user := new(protocol.User)
+-			if c.Address != nil {
+-				user.Level = c.Level
+-				user.Email = c.Email
+-			} else {
+-				if err := json.Unmarshal(rawUser, user); err != nil {
+-					return nil, errors.New("invalid VMess user").Base(err)
+-				}
+-			}
+-			account := new(VMessAccount)
+-			if c.Address != nil {
+-				account.ID = c.ID
+-				account.Security = c.Security
+-				account.Experiments = c.Experiments
+-			} else {
+-				if err := json.Unmarshal(rawUser, account); err != nil {
+-					return nil, errors.New("invalid VMess user").Base(err)
+-				}
+-			}
+-
+-			u, err := uuid.ParseString(account.ID)
+-			if err != nil {
+-				return nil, err
+-			}
+-			account.ID = u.String()
+-
+-			user.Account = serial.ToTypedMessage(account.Build())
+-			spec.User = user
+-			break
+-		}
+-		config.Receiver = spec
+-		break
+-	}
+-	return config, nil
+-}
+diff --git a/infra/conf/wireguard.go b/infra/conf/wireguard.go
+deleted file mode 100644
+index f489d38..0000000
+--- a/infra/conf/wireguard.go
++++ /dev/null
+@@ -1,160 +0,0 @@
+-package conf
+-
+-import (
+-	"encoding/base64"
+-	"encoding/hex"
+-	"strconv"
+-	"strings"
+-
+-	"github.com/xtls/xray-core/common/errors"
+-	"github.com/xtls/xray-core/common/protocol"
+-	"github.com/xtls/xray-core/common/serial"
+-	"github.com/xtls/xray-core/common/task"
+-	"github.com/xtls/xray-core/proxy/wireguard"
+-	"google.golang.org/protobuf/proto"
+-)
+-
+-type WireGuardPeerConfig struct {
+-	PublicKey    string   `json:"publicKey"`
+-	PreSharedKey string   `json:"preSharedKey"`
+-	Endpoint     string   `json:"endpoint"`
+-	KeepAlive    uint32   `json:"keepAlive"`
+-	AllowedIPs   []string `json:"allowedIPs,omitempty"`
+-
+-	Level uint32 `json:"level"`
+-	Email string `json:"email"`
+-}
+-
+-func (c *WireGuardPeerConfig) Build() (*wireguard.PeerConfig, error) {
+-	var err error
+-	config := new(wireguard.PeerConfig)
+-
+-	if c.PublicKey != "" {
+-		config.PublicKey, err = ParseWireGuardKey(c.PublicKey)
+-		if err != nil {
+-			return nil, err
+-		}
+-	}
+-
+-	if c.PreSharedKey != "" {
+-		config.PreSharedKey, err = ParseWireGuardKey(c.PreSharedKey)
+-		if err != nil {
+-			return nil, err
+-		}
+-	}
+-
+-	config.Endpoint = c.Endpoint
+-	if c.KeepAlive != 0 {
+-		config.KeepAlive = strconv.FormatUint(uint64(c.KeepAlive), 10)
+-	}
+-	if c.AllowedIPs == nil {
+-		config.AllowedIps = []string{"0.0.0.0/0", "::0/0"}
+-	} else {
+-		config.AllowedIps = c.AllowedIPs
+-	}
+-
+-	return config, nil
+-}
+-
+-type WireGuardConfig struct {
+-	IsClient bool `json:""`
+-
+-	NoKernelTun bool                   `json:"noKernelTun"`
+-	SecretKey   string                 `json:"secretKey"`
+-	Address     []string               `json:"address"`
+-	Peers       []*WireGuardPeerConfig `json:"peers"`
+-	MTU         int32                  `json:"mtu"`
+-	Reserved    []byte                 `json:"reserved"`
+-	DNS         []string               `json:"remoteDNS"`
+-}
+-
+-func (c *WireGuardConfig) Build() (proto.Message, error) {
+-	config := new(wireguard.DeviceConfig)
+-
+-	var err error
+-	config.SecretKey, err = ParseWireGuardKey(c.SecretKey)
+-	if err != nil {
+-		return nil, errors.New("invalid WireGuard secret key: %w", err)
+-	}
+-
+-	if c.Address == nil {
+-		// bogon ips
+-		config.Endpoint = []string{"10.0.0.1", "fd59:7153:2388:b5fd:0000:0000:0000:0001"}
+-	} else {
+-		config.Endpoint = c.Address
+-	}
+-
+-	if c.IsClient {
+-		config.Peers = make([]*wireguard.PeerConfig, len(c.Peers))
+-		for i, p := range c.Peers {
+-			msg, err := p.Build()
+-			if err != nil {
+-				return nil, err
+-			}
+-			config.Peers[i] = msg
+-		}
+-	} else {
+-		config.Users = make([]*protocol.User, len(c.Peers))
+-		processUser := func(idx int) error {
+-			p := c.Peers[idx]
+-			m, err := p.Build()
+-			if err != nil {
+-				return err
+-			}
+-			config.Users[idx] = &protocol.User{
+-				Email:   p.Email,
+-				Level:   p.Level,
+-				Account: serial.ToTypedMessage(m),
+-			}
+-			return nil
+-		}
+-		if err := task.ParallelForN(len(c.Peers), processUser); err != nil {
+-			return nil, err
+-		}
+-	}
+-
+-	if c.MTU == 0 {
+-		config.Mtu = 1420
+-	} else {
+-		config.Mtu = c.MTU
+-	}
+-
+-	if len(c.Reserved) != 0 && len(c.Reserved) != 3 {
+-		return nil, errors.New(`"reserved" should be empty or 3 bytes`)
+-	}
+-	config.Reserved = c.Reserved
+-
+-	config.IsClient = c.IsClient
+-	config.NoKernelTun = c.NoKernelTun
+-	config.DNS = c.DNS
+-
+-	return config, nil
+-}
+-
+-func ParseWireGuardKey(str string) (string, error) {
+-	var err error
+-
+-	if str == "" {
+-		return "", errors.New("key must not be empty")
+-	}
+-
+-	if len(str) == 64 {
+-		_, err = hex.DecodeString(str)
+-		if err == nil {
+-			return str, nil
+-		}
+-	}
+-
+-	var dat []byte
+-	str = strings.TrimSuffix(str, "=")
+-	if strings.ContainsRune(str, '+') || strings.ContainsRune(str, '/') {
+-		dat, err = base64.RawStdEncoding.DecodeString(str)
+-	} else {
+-		dat, err = base64.RawURLEncoding.DecodeString(str)
+-	}
+-	if err == nil {
+-		return hex.EncodeToString(dat), nil
+-	}
+-
+-	return "", errors.New("failed to deserialize key").Base(err)
+-}
+diff --git a/infra/conf/xray.go b/infra/conf/xray.go
+index 2c94ce5..40935f7 100644
+--- a/infra/conf/xray.go
++++ b/infra/conf/xray.go
+@@ -16,7 +16,6 @@ import (
+ 	"github.com/xtls/xray-core/common/serial"
+ 	core "github.com/xtls/xray-core/core"
+ 	"github.com/xtls/xray-core/proxy/freedom"
+-	"github.com/xtls/xray-core/proxy/masque"
+ 	"github.com/xtls/xray-core/proxy/vless"
+ 	"github.com/xtls/xray-core/proxy/vless/inbound"
+ 	"github.com/xtls/xray-core/proxy/vless/outbound"
+@@ -26,40 +25,17 @@ import (
+ 
+ var (
+ 	inboundConfigLoader = NewJSONConfigLoader(ConfigCreatorCache{
+-		"tunnel":        func() interface{} { return new(DokodemoConfig) },
+-		"dokodemo-door": func() interface{} { return new(DokodemoConfig) },
+-		"http":          func() interface{} { return new(HTTPServerConfig) },
+-		"shadowsocks":   func() interface{} { return new(ShadowsocksServerConfig) },
+-		"mixed":         func() interface{} { return new(SocksServerConfig) },
+-		"socks":         func() interface{} { return new(SocksServerConfig) },
+-		"vless":         func() interface{} { return new(VLessInboundConfig) },
+-		"vmess":         func() interface{} { return new(VMessInboundConfig) },
+-		"trojan":        func() interface{} { return new(TrojanServerConfig) },
+-		"wireguard":     func() interface{} { return &WireGuardConfig{IsClient: false} },
+-		"hysteria":      func() interface{} { return new(HysteriaServerConfig) },
+-		"masque":        func() interface{} { return new(MasqueServerConfig) },
+-		"tun":           func() interface{} { return new(TunConfig) },
++		"vless": func() interface{} { return new(VLessInboundConfig) },
+ 	}, "protocol", "settings")
+ 
+ 	outboundConfigLoader = NewJSONConfigLoader(ConfigCreatorCache{
+-		"block":       func() interface{} { return new(BlackholeConfig) },
+-		"blackhole":   func() interface{} { return new(BlackholeConfig) },
+-		"loopback":    func() interface{} { return new(LoopbackConfig) },
+-		"direct":      func() interface{} { return new(FreedomConfig) },
+-		"freedom":     func() interface{} { return new(FreedomConfig) },
+-		"http":        func() interface{} { return new(HTTPClientConfig) },
+-		"shadowsocks": func() interface{} { return new(ShadowsocksClientConfig) },
+-		"socks":       func() interface{} { return new(SocksClientConfig) },
+-		"vless":       func() interface{} { return new(VLessOutboundConfig) },
+-		"vmess":       func() interface{} { return new(VMessOutboundConfig) },
+-		"trojan":      func() interface{} { return new(TrojanClientConfig) },
+-		"hysteria":    func() interface{} { return new(HysteriaClientConfig) },
+-		"masque":      func() interface{} { return new(MasqueClientConfig) },
+-		"dns":         func() interface{} { return new(DNSOutboundConfig) },
+-		"wireguard":   func() interface{} { return &WireGuardConfig{IsClient: true} },
++		"direct":  func() interface{} { return new(FreedomConfig) },
++		"freedom": func() interface{} { return new(FreedomConfig) },
++		"vless":   func() interface{} { return new(VLessOutboundConfig) },
+ 	}, "protocol", "settings")
+ )
+ 
++
+ type SniffingConfig struct {
+ 	Enabled         bool       `json:"enabled"`
+ 	DestOverride    StringList `json:"destOverride"`
+@@ -145,10 +121,7 @@ type InboundDetourConfig struct {
+ func (c *InboundDetourConfig) Build() (*core.InboundHandlerConfig, error) {
+ 	receiverSettings := &proxyman.ReceiverConfig{}
+ 
+-	// TUN inbound doesn't need port configuration as it uses network interface instead
+-	if strings.ToLower(c.Protocol) == "tun" {
+-		// Skip port validation for TUN
+-	} else if c.ListenOn == nil || len(c.ListenOn.String()) == 0 {
++	if c.ListenOn == nil || len(c.ListenOn.String()) == 0 {
+ 		// Listen on anyip, must set PortList
+ 		if c.PortList == nil {
+ 			return nil, errors.New("Listen on AnyIP but no Port(s) set in InboundDetour.")
+@@ -203,16 +176,10 @@ func (c *InboundDetourConfig) Build() (*core.InboundHandlerConfig, error) {
+ 	if err != nil {
+ 		return nil, errors.New("failed to load inbound detour config for protocol ", c.Protocol).Base(err)
+ 	}
+-	if dokodemoConfig, ok := rawConfig.(*DokodemoConfig); ok {
+-		receiverSettings.ReceiveOriginalDestination = dokodemoConfig.FollowRedirect
+-	}
+ 	ts, err := rawConfig.(Buildable).Build()
+ 	if err != nil {
+ 		return nil, errors.New("failed to build inbound handler for protocol ", c.Protocol).Base(err)
+ 	}
+-	if _, ok := ts.(*masque.ServerConfig); !ok && receiverSettings.StreamSettings != nil && receiverSettings.StreamSettings.ProtocolName == "masque" {
+-		return nil, errors.New("the masque transport can only be used by the masque inbound")
+-	}
+ 	if err := validateXDrive(ts, receiverSettings.StreamSettings, nil, receiverSettings.PortList); err != nil {
+ 		return nil, err
+ 	}
+@@ -261,12 +228,6 @@ func validateOutboundTransportSecurity(rawConfig interface{}, senderSettings *pr
+ 		}
+ 	}
+ 
+-	if tjCfg, ok := rawConfig.(*TrojanClientConfig); ok {
+-		if requiresTransportSecurity(tjCfg.Servers[0].Address) {
+-			return errors.New("trojan without TLS is prohibited unless the server address is a private IP or domain")
+-		}
+-	}
+-
+ 	return nil
+ }
+ 
+@@ -403,10 +364,6 @@ func (c *OutboundDetourConfig) Build() (*core.OutboundHandlerConfig, error) {
+ 		return nil, err
+ 	}
+ 
+-	if _, ok := ts.(*masque.ClientConfig); !ok && senderSettings.StreamSettings != nil && senderSettings.StreamSettings.ProtocolName == "masque" {
+-		return nil, errors.New("the masque transport can only be used by the masque outbound")
+-	}
+-
+ 	if fc, ok := ts.(*freedom.Config); ok {
+ 		if senderSettings.StreamSettings != nil &&
+ 			senderSettings.StreamSettings.SocketSettings != nil &&
+diff --git a/main/distro/vlessonly/all.go b/main/distro/vlessonly/all.go
+new file mode 100644
+index 0000000..3f2aec5
+--- /dev/null
++++ b/main/distro/vlessonly/all.go
+@@ -0,0 +1,69 @@
++package vlessonly
++
++import (
++	// The following are necessary as they register handlers in their init functions.
++
++	// Mandatory features. Can't remove unless there are replacements.
++	_ "github.com/xtls/xray-core/app/dispatcher"
++	_ "github.com/xtls/xray-core/app/proxyman/inbound"
++	_ "github.com/xtls/xray-core/app/proxyman/outbound"
++
++	// Default commander and all its services. This is an optional feature.
++	_ "github.com/xtls/xray-core/app/commander"
++	_ "github.com/xtls/xray-core/app/log/command"
++	_ "github.com/xtls/xray-core/app/proxyman/command"
++	_ "github.com/xtls/xray-core/app/stats/command"
++
++	// Developer preview services
++	_ "github.com/xtls/xray-core/app/observatory/command"
++
++	// Other optional features.
++	_ "github.com/xtls/xray-core/app/dns"
++	_ "github.com/xtls/xray-core/app/dns/fakedns"
++	_ "github.com/xtls/xray-core/app/geodata"
++	_ "github.com/xtls/xray-core/app/log"
++	_ "github.com/xtls/xray-core/app/metrics"
++	_ "github.com/xtls/xray-core/app/policy"
++	_ "github.com/xtls/xray-core/app/reverse"
++	_ "github.com/xtls/xray-core/app/router"
++	_ "github.com/xtls/xray-core/app/stats"
++
++	// Fix dependency cycle caused by core import in internet package
++	_ "github.com/xtls/xray-core/transport/internet/tagged/taggedimpl"
++
++	// Developer preview features
++	_ "github.com/xtls/xray-core/app/observatory"
++
++	// Inbound and outbound proxies.
++	_ "github.com/xtls/xray-core/proxy/freedom"
++	_ "github.com/xtls/xray-core/proxy/vless/inbound"
++	_ "github.com/xtls/xray-core/proxy/vless/outbound"
++
++	// Transports
++	_ "github.com/xtls/xray-core/transport/internet/grpc"
++	_ "github.com/xtls/xray-core/transport/internet/httpupgrade"
++	_ "github.com/xtls/xray-core/transport/internet/kcp"
++	_ "github.com/xtls/xray-core/transport/internet/masque"
++	_ "github.com/xtls/xray-core/transport/internet/reality"
++	_ "github.com/xtls/xray-core/transport/internet/splithttp"
++	_ "github.com/xtls/xray-core/transport/internet/tcp"
++	_ "github.com/xtls/xray-core/transport/internet/tls"
++	_ "github.com/xtls/xray-core/transport/internet/udp"
++	_ "github.com/xtls/xray-core/transport/internet/websocket"
++	_ "github.com/xtls/xray-core/transport/internet/xdrive"
++
++	// Transport headers
++	_ "github.com/xtls/xray-core/transport/internet/headers/http"
++	_ "github.com/xtls/xray-core/transport/internet/headers/noop"
++
++	// JSON & TOML & YAML
++	_ "github.com/xtls/xray-core/main/json"
++	_ "github.com/xtls/xray-core/main/toml"
++	_ "github.com/xtls/xray-core/main/yaml"
++
++	// Load config from file or http(s)
++	_ "github.com/xtls/xray-core/main/confloader/external"
++
++	// Commands
++	_ "github.com/xtls/xray-core/main/commands/all"
++)
+diff --git a/main/main.go b/main/main.go
+index e8824e6..e31a189 100644
+--- a/main/main.go
++++ b/main/main.go
+@@ -5,7 +5,7 @@ import (
+ 	"os"
+ 
+ 	"github.com/xtls/xray-core/main/commands/base"
+-	_ "github.com/xtls/xray-core/main/distro/all"
++	_ "github.com/xtls/xray-core/main/distro/vlessonly"
+ )
+ 
+ func main() {
